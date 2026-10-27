@@ -21,6 +21,7 @@
 #include <unistd.h>
 #include <getopt.h>
 #include <fcntl.h>
+#include <time.h>
 #include <poll.h>
 #include <time.h>
 #include <sys/ioctl.h>
@@ -32,6 +33,22 @@
 #include "inc/printing.h"
 #include "inc/numbers.h"
 #include "inc/io.h"
+
+/*
+ * How long to wait for the serial device to turn up. Started at boot this
+ * races the USB host controller: an init spawns its background programs as
+ * soon as it has a root, and the converters are still being enumerated, so
+ * /dev/ttyUSB* does not exist for the first second or two. Exiting instead of
+ * waiting was costing the whole boot - an init that will not respawn
+ * something which died inside a second is right to refuse, so the waiting
+ * belongs here.
+ *
+ * Fifteen seconds, then give up loudly so a converter that really is unplugged
+ * is reported rather than waited on for ever; being past an init's one second
+ * floor, that exit gets restarted and tried again.
+ */
+#define SERIAL_WAIT_TRIES	150
+#define SERIAL_WAIT_STEP_MS	100
 
 #define USAGE	"usage: %s [-b baud] [-c 8N1] [-f none|dtr] [-m ascii|data] " \
 		"[-d ms] <serial> <broker_ip> <topic>\n"
@@ -217,6 +234,7 @@ int main(int argc, char **argv, char **envp)
 	struct bridge b = { .mode = MODE_ASCII };
 	struct smolmqtt m = { 0 };
 	int baud = 115200, databits = 8, stopbits = 1, pace = 0;
+	int i;
 	char parity = 'N';
 	const char *serial_dev, *broker, *base_topic;
 	char topic_rx[128], topic_tx[128], clientid[64];
@@ -275,11 +293,19 @@ int main(int argc, char **argv, char **envp)
 	snprintf(topic_tx, sizeof(topic_tx), "%s/tx", base_topic);
 	snprintf(clientid, sizeof(clientid), "serial2mqtt-%d", (int) getpid());
 
-	b.serial_fd = serial_open(serial_dev, baud, databits, parity, stopbits,
-				  b.flow);
-	if (b.serial_fd < 0) {
-		error("failed to open %s\n", serial_dev);
-		return 1;
+	for (i = 0; ; i++) {
+		b.serial_fd = serial_open(serial_dev, baud, databits, parity,
+					  stopbits, b.flow);
+		if (b.serial_fd >= 0)
+			break;
+		if (i >= SERIAL_WAIT_TRIES) {
+			error("failed to open %s\n", serial_dev);
+			return 1;
+		}
+		if (i == 0)
+			printf("waiting for %s...\n", serial_dev);
+		nanosleep(&(struct timespec){ 0,
+			  SERIAL_WAIT_STEP_MS * 1000000L }, NULL);
 	}
 
 	ret = smolmqtt_connect(&m, broker, 1883, clientid);
