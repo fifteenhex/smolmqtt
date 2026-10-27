@@ -1,13 +1,17 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * Say "I am here" on MQTT: every <interval> seconds a small JSON document
- * goes to <topic>/<name>, retained, saying who this host is and how to
- * reach it.
+ * goes to <topic>, retained, saying who this host is and how to reach it.
  *
  *	beacon [-i <seconds>] [-n <name>] <broker_ip> <topic>
  *
  *	{"name":"clie1","machine":"sh4","ipv4":"192.168.3.7","uptime":1234,
  *	 "interval":60,"seq":17}
+ *
+ * <topic> is published to as given. The name is in the document rather than
+ * in the topic, so a bench whose topics are <board>/<thing> can have
+ * "usl5p/beacon" beside "usl5p/serial" instead of a tree that repeats the
+ * host's name in both halves.
  *
  * <name> is the hostname unless -n says otherwise. "ipv4" is the address
  * this host reached the broker from, so it is the one others on the same
@@ -215,7 +219,7 @@ int main(int argc, char **argv, char **envp)
 		return 1;
 	}
 
-	if (!str_format(b.topic, "%s/%s", argv[optind + 1], name)) {
+	if (!str_format(b.topic, "%s", argv[optind + 1])) {
 		error("Topic is too long\n");
 		return 1;
 	}
