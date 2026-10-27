@@ -69,6 +69,16 @@ Everything is `static inline`; include it in one translation unit.
   first edge. A `0` or `1` sent to `<topic>/out/<offset>` drives an `-o`
   output, which starts at `<value>` (default 0). `-l` makes every line
   active low. `<chip>` is `gpiochip<n>`, `<n>` or a path.
+- `beacon [-i <seconds>] [-n <name>] <broker_ip> <topic>` -- says "I am
+  here": every `-i` seconds (default 60) a small JSON document goes to
+  `<topic>/<name>`, retained, QoS 1:
+  `{"name":"clie1","machine":"sh4","ipv4":"192.168.3.7","uptime":1234,"interval":60,"seq":17}`.
+  `name` is the hostname unless `-n` says otherwise, `ipv4` is the address
+  the host reached the broker from, `uptime` is seconds since boot. A
+  watcher that has seen nothing for a couple of `interval`s can take the
+  host to be gone, and `uptime` going backwards is a reboot. The broker
+  going away is retried every interval, so it can be started at boot and
+  left alone. No IPv6 yet.
 
 ## Building it
 
