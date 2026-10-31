@@ -35,7 +35,7 @@ LIBC_COPTS += -isystem $(SMOLUTILSDIR)
 #
 # serial2mqtt is big enough for it to happen, so sh builds without LTO until
 # nolibc reaches _start_c some other way.
-ifeq ($(SMOL_ARCH),sh4)
+ifneq ($(filter $(SMOL_ARCH),sh3 sh4),)
 COPTS := $(filter-out -flto,$(COPTS))
 endif
 
