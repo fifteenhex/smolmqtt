@@ -342,10 +342,33 @@ int main(int argc, char **argv, char **envp)
 			break;
 		}
 
+		/*
+		 * A converter that is unplugged hangs the tty up: poll() says so
+		 * at once and for ever, and read() has nothing. Without this
+		 * the loop spins on it, so leave and let the init start a fresh
+		 * one that waits for the device to come back.
+		 */
+		if (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+			error("%s went away\n", serial_dev);
+			break;
+		}
+
+		if (fds[1].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+			error("lost the broker\n");
+			break;
+		}
+
 		/* serial -> MQTT */
 		if (fds[0].revents & POLLIN) {
 			uint8_t buf[BUF_SZ];
 			ssize_t n = read(b.serial_fd, buf, sizeof(buf));
+
+			if (n == 0 || (n < 0 && errno != EINTR &&
+				       errno != EAGAIN)) {
+				error("read from %s failed: %d\n", serial_dev,
+				      n ? errno : 0);
+				break;
+			}
 
 			if (n > 0) {
 				if (b.mode == MODE_DATA) {
@@ -361,8 +384,10 @@ int main(int argc, char **argv, char **envp)
 
 		/* MQTT -> serial */
 		if (fds[1].revents & POLLIN) {
-			if (smolmqtt_poll(&m, on_mqtt, &b))
+			if (smolmqtt_poll(&m, on_mqtt, &b)) {
+				error("lost the broker\n");
 				break;
+			}
 		}
 	}
 
