@@ -56,12 +56,15 @@ Everything is `static inline`; include it in one translation unit.
 - `mqttfile [-t seconds] [-d usec] <broker_ip> <topic> list|get|put ...` --
   the other half: `list`, `get <remote> [local]`, `put <local> [remote]`. `-d`
   paces the chunks of a push, in microseconds (default 300).
-- `serial2mqtt [-b baud] [-c 8N1] [-f none|dtr] [-m ascii|data] <serial>
-  <broker_ip> <topic>` -- bridges a serial port to MQTT: bytes from the
-  port go to `<topic>/rx`, messages on `<topic>/tx` go to the port. `data`
-  mode base64-encodes each way so arbitrary binary survives. `-f dtr`
-  honours the DTR/DSR handshake, for devices that hold the line low to say
-  "stop sending".
+- `serial2mqtt [-b baud] [-c 8N1] [-f none|dtr] [-m ascii|data] [-d ms]
+  [-e] <serial> <broker_ip> <topic>` -- bridges a serial port to MQTT:
+  bytes from the port go to `<topic>/rx`, messages on `<topic>/tx` go to
+  the port. `data` mode base64-encodes each way so arbitrary binary
+  survives. `-f dtr` honours the DTR/DSR handshake, for devices that hold
+  the line low to say "stop sending". `-d` paces the way to the port, one
+  character then that many milliseconds. `-e` echoes the traffic in
+  `ascii` mode, a line a chunk (`rx: ` from the port, `tx: ` to it) with
+  line ends, tabs and anything unprintable as C escapes.
 - `gpio2mqtt [-l] [-i <offset>]... [-o <offset>[=<value>]]... <chip>
   <broker_ip> <topic>` -- bridges gpio lines to MQTT: every edge on an `-i`
   input is published to `<topic>/in/<offset>` as `0` or `1`, retained, and
