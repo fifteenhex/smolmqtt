@@ -4,12 +4,13 @@
  * <topic>/rx, and messages on <topic>/tx are written to the port.
  *
  *	serial2mqtt [-b baud] [-c 8N1] [-f none|dtr] [-m ascii|data]
- *		[-d ms] <serial> <broker_ip> <topic>
+ *		[-d ms] [-e] <serial> <broker_ip> <topic>
  *
  * ascii mode passes the bytes through as-is; data mode base64-encodes each
  * way, so arbitrary binary survives.
  *
  * -d paces the way to the port: one character, then that many milliseconds.
+ * -e echoes the traffic, a line a chunk, in ascii mode.
  */
 #include "smolmqtt.h"
 #include "base64.h"
@@ -51,7 +52,7 @@
 #define SERIAL_WAIT_STEP_MS	100
 
 #define USAGE	"usage: %s [-b baud] [-c 8N1] [-f none|dtr] [-m ascii|data] " \
-		"[-d ms] <serial> <broker_ip> <topic>\n"
+		"[-d ms] [-e] <serial> <broker_ip> <topic>\n"
 
 #define BUF_SZ	512
 
@@ -206,7 +207,44 @@ struct bridge {
 	enum mode mode;
 	enum flow flow;
 	unsigned int pace_ms;
+	bool echo;
 };
+
+/*
+ * A line a chunk, the direction first and the bytes readable: line ends and
+ * tabs as C escapes, anything else that is not printable as \xNN.
+ */
+static void echo(const char *dir, const uint8_t *buf, uint32_t len)
+{
+	fputs(dir, stdout);
+
+	while (len--) {
+		uint8_t c = *buf++;
+
+		switch (c) {
+		case '\n':
+			fputs("\\n", stdout);
+			break;
+		case '\r':
+			fputs("\\r", stdout);
+			break;
+		case '\t':
+			fputs("\\t", stdout);
+			break;
+		case '\\':
+			fputs("\\\\", stdout);
+			break;
+		default:
+			if (c >= 0x20 && c < 0x7f)
+				putchar(c);
+			else
+				printf("\\x%02x", c);
+		}
+	}
+
+	putchar('\n');
+	fflush(stdout);
+}
 
 /* MQTT -> serial */
 static void on_mqtt(struct smolmqtt *m, const struct smolmqtt_message *msg,
@@ -223,6 +261,8 @@ static void on_mqtt(struct smolmqtt *m, const struct smolmqtt_message *msg,
 		if (write_all(b->serial_fd, out, n, b->flow, b->pace_ms))
 			error("write failed\n");
 	} else {
+		if (b->echo)
+			echo("tx: ", msg->payload, msg->payload_len);
 		if (write_all(b->serial_fd, msg->payload, msg->payload_len,
 			      b->flow, b->pace_ms))
 			error("write failed\n");
@@ -243,7 +283,7 @@ int main(int argc, char **argv, char **envp)
 
 	(void)envp;
 
-	while ((opt = getopt(argc, argv, "b:c:d:f:m:")) != -1) {
+	while ((opt = getopt(argc, argv, "b:c:d:ef:m:")) != -1) {
 		switch (opt) {
 		case 'b':
 			if (!parse_int_range(optarg, 10, 1, 4000000, &baud)) {
@@ -269,6 +309,9 @@ int main(int argc, char **argv, char **envp)
 			}
 			b.pace_ms = pace;
 			break;
+		case 'e':
+			b.echo = true;
+			break;
 		case 'f':
 			b.flow = optarg[0] == 'd' ? FLOW_DTR : FLOW_NONE;
 			break;
@@ -283,6 +326,10 @@ int main(int argc, char **argv, char **envp)
 
 	if (argc - optind != 3) {
 		usage(USAGE, argv[0]);
+		return 1;
+	}
+	if (b.echo && b.mode == MODE_DATA) {
+		error("-e is for ascii mode\n");
 		return 1;
 	}
 	serial_dev = argv[optind];
@@ -342,10 +389,33 @@ int main(int argc, char **argv, char **envp)
 			break;
 		}
 
+		/*
+		 * A converter that is unplugged hangs the tty up: poll() says so
+		 * at once and for ever, and read() has nothing. Without this
+		 * the loop spins on it, so leave and let the init start a fresh
+		 * one that waits for the device to come back.
+		 */
+		if (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+			error("%s went away\n", serial_dev);
+			break;
+		}
+
+		if (fds[1].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+			error("lost the broker\n");
+			break;
+		}
+
 		/* serial -> MQTT */
 		if (fds[0].revents & POLLIN) {
 			uint8_t buf[BUF_SZ];
 			ssize_t n = read(b.serial_fd, buf, sizeof(buf));
+
+			if (n == 0 || (n < 0 && errno != EINTR &&
+				       errno != EAGAIN)) {
+				error("read from %s failed: %d\n", serial_dev,
+				      n ? errno : 0);
+				break;
+			}
 
 			if (n > 0) {
 				if (b.mode == MODE_DATA) {
@@ -354,6 +424,8 @@ int main(int argc, char **argv, char **envp)
 
 					smolmqtt_publish(&m, topic_rx, enc, el, 0, false);
 				} else {
+					if (b.echo)
+						echo("rx: ", buf, (uint32_t) n);
 					smolmqtt_publish(&m, topic_rx, buf, (uint32_t) n, 0, false);
 				}
 			}
@@ -361,8 +433,10 @@ int main(int argc, char **argv, char **envp)
 
 		/* MQTT -> serial */
 		if (fds[1].revents & POLLIN) {
-			if (smolmqtt_poll(&m, on_mqtt, &b))
+			if (smolmqtt_poll(&m, on_mqtt, &b)) {
+				error("lost the broker\n");
 				break;
+			}
 		}
 	}
 
