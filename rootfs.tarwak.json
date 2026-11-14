@@ -14,7 +14,8 @@
 					"serial2mqtt": { },
 					"mqtt2pty": { },
 					"file2mqtt": { },
-					"gpio2mqtt": { }
+					"gpio2mqtt": { },
+					"beacon": { }
 				}
 			}
 		}
