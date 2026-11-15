@@ -32,7 +32,6 @@
 #include <errno.h>
 #include <sys/socket.h>
 #include <sys/utsname.h>
-#include <arpa/inet.h>
 #endif
 
 #include "config.h"
