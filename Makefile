@@ -7,10 +7,6 @@ ifeq ($(wildcard $(SMOLUTILSDIR)/config.h),)
 $(warning Pass SMOLUTILSDIR=<path to a smolutils checkout>; $(SMOLUTILSDIR)/config.h is not there)
 endif
 
-# smolcommon.mk has real targets of its own (the formatting ones), so say
-# which goal is the default before including it.
-.DEFAULT_GOAL := all
-
 HEADERS += smolmqtt.h filemqtt.h base64.h
 HEADERS += $(SMOLUTILSDIR)/config.h $(wildcard $(SMOLUTILSDIR)/inc/*.h)
 
