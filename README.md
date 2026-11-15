@@ -109,7 +109,7 @@ make SMOL_ARCH=x86_64 CROSS_COMPILE=x86_64-linux-gnu- NOPIE=1 \
 ```
 
 `SMOL_ARCH` is one of `x86_64`, `cortexa7`, `cortexa9`, `68000`, `68030`,
-`68040`, `68060`, `sh4`. Output is `<prog>.<arch>.elf`, stripped, with the
+`68040`, `68060`, `sh3`, `sh4`. Output is `<prog>.<arch>.elf`, stripped, with the
 symbols in `<prog>.<arch>.elf.dbg` beside it, so one tree holds several
 targets. Add `UAPIDIR=/path/to/uapi/include` when the target's kernel headers
 are not this machine's. `V=1` prints the command lines.
