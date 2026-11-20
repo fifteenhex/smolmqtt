@@ -1,0 +1,25 @@
+# A file2mqtt bridge, one file per directory served.
+#
+# Copy this to ~/.config/smolmqtt/file2mqtt/<name>.conf; <name> is the
+# instance, so this file as .../clie.conf is started with
+#
+#	systemctl --user enable --now file2mqtt@clie
+#
+# It is read by systemd, not by a shell: no expansion, no command
+# substitution, and a value needs quoting only if it has leading or
+# trailing space.
+
+# The directory to serve.  Must exist; file2mqtt does not create it.
+DIR=/srv/mqtt/clie
+
+# The broker, as an IPv4 dotted quad -- smolmqtt has no DNS.  The port is
+# always 1883.
+BROKER=192.168.3.2
+
+# The base topic.  file2mqtt uses <TOPIC>/req, /rsp, /in and /out, so two
+# bridges on one broker need two topics.
+TOPIC=clie/files
+
+# Extra options, split on whitespace.  -r serves the directory read-only,
+# -s caps a push (bytes, or with a K, M or G suffix; default 32M).
+#OPTS=-r -s 8M
