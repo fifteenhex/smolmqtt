@@ -39,6 +39,32 @@ LIBC_ELFS := $(addsuffix .libc.elf,$(PROGS))
 
 all: $(LIBC_ELFS)
 
+# Installing the libc build, for a package or straight onto a machine. The
+# static builds are not installed: they exist to be put in a rootfs tarball,
+# which rootfs.tarwak.json already describes.
+prefix ?= /usr
+bindir ?= $(prefix)/bin
+userunitdir ?= $(prefix)/lib/systemd/user
+docdir ?= $(prefix)/share/doc/smolmqtt
+
+# Which of the two libc builds lands in bindir: the stripped one, unless a
+# packager wants the symbols kept so its own strip can file them away.
+INSTALL_SUFFIX ?= .libc.elf
+
+install: $(LIBC_ELFS)
+	$(MSG) INSTALL $(DESTDIR)$(bindir)
+	$(Q)install -d $(DESTDIR)$(bindir)
+	$(Q)for p in $(PROGS); do \
+		install -m 0755 $$p$(INSTALL_SUFFIX) \
+			$(DESTDIR)$(bindir)/$$p || exit 1; \
+	done
+	$(MSG) INSTALL $(DESTDIR)$(userunitdir)
+	$(Q)install -d $(DESTDIR)$(userunitdir)
+	$(Q)install -m 0644 'systemd/file2mqtt@.service' $(DESTDIR)$(userunitdir)/
+	$(Q)install -d $(DESTDIR)$(docdir)/examples
+	$(Q)install -m 0644 systemd/file2mqtt.conf.example \
+		$(DESTDIR)$(docdir)/examples/
+
 ifdef SMOL_ARCH
 ELFS := $(addsuffix .$(SMOL_SUFFIX).elf,$(PROGS))
 TARBALL := smolmqtt.$(SMOL_SUFFIX).tar
@@ -56,6 +82,6 @@ $(TARBALL): rootfs.tarwak.json $(ELFS)
 endif
 endif
 
-.PHONY: all clean
+.PHONY: all clean install
 clean:
 	$(Q)rm -f .buildmode.* *.elf *.elf.dbg *.tar
