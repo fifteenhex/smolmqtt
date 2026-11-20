@@ -35,6 +35,17 @@ ifneq ($(filter $(SMOL_ARCH),sh3 sh4),)
 COPTS := $(filter-out -flto,$(COPTS))
 endif
 
+# smolmqtt.h's keepalive is opt-in; KEEPALIVE=<seconds> turns it on for every
+# program built here. Worth it for the ones that sit in a poll loop waiting
+# for the broker to say something -- file2mqtt, mqtt2pty, serial2mqtt --
+# since without it a broker that goes without a FIN never comes back as an
+# error. beacon has no use for it: it sets its own socket timeouts and spends
+# most of its life not reading at all.
+ifdef KEEPALIVE
+COPTS += -DSMOLMQTT_KEEPALIVE=$(KEEPALIVE)
+LIBC_COPTS += -DSMOLMQTT_KEEPALIVE=$(KEEPALIVE)
+endif
+
 LIBC_ELFS := $(addsuffix .libc.elf,$(PROGS))
 
 all: $(LIBC_ELFS)

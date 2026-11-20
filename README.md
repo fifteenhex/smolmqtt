@@ -10,10 +10,41 @@ libc or as a fully static binary with nolibc + nolibc-extensions.
 - CONNECT / CONNACK
 - PUBLISH, QoS 0 and QoS 1 (waits for the PUBACK)
 - SUBSCRIBE / SUBACK, with a callback for incoming messages
-- PINGREQ (keepalive) and DISCONNECT
+- PINGREQ (keepalive, opt-in) and DISCONNECT
 
 No auth, no TLS, no QoS 2. The broker address is an IPv4 dotted-quad, so
 there is no DNS.
+
+## Keepalive
+
+There is none by default, which means a broker that goes away *without*
+closing the socket — powered off, a cable pulled, a firewall that starts
+dropping — leaves a blocking read waiting for ever. Define
+`SMOLMQTT_KEEPALIVE` to a number of seconds before including the header to
+turn it on:
+
+```c
+#define SMOLMQTT_KEEPALIVE 30
+#include "smolmqtt.h"
+```
+
+The CONNECT then declares that keepalive, the socket gets a receive and send
+timeout to match, and a read that waits a whole window with nothing arriving
+sends a PINGREQ instead of waiting longer. If the window after that passes
+unanswered, the call returns `-SMOLMQTT_ERR_IO`: a dead broker shows up in
+two windows rather than never. Measured against a frozen broker with a 2
+second keepalive, it is noticed in 4.0 s; with the keepalive off the same
+client is still blocked in `read()` when the test gives up.
+
+`make KEEPALIVE=30` turns it on for every program built here. Two things to
+know before using it:
+
+- The ping is sent from inside a blocking read, so a program that spends
+  minutes not reading is not pinging either, and a broker drops a client
+  that has said nothing for one and a half windows. `beacon` is that
+  program, and it does not need this — it sets its own socket timeouts.
+- The send timeout is the same window, so the keepalive has to be longer
+  than the slowest write the program will ever make.
 
 ## Using it
 
@@ -182,9 +213,11 @@ Notes worth having:
 - A glob (`systemctl --user restart 'file2mqtt@*'`) only matches units
   systemd has loaded, which includes failed ones from earlier attempts.
   `systemctl --user reset-failed 'file2mqtt@*'` clears those out.
-- The broker is watched only in the sense that a TCP close is noticed: MQTT
-  keepalive is off in `smolmqtt.h`, so a broker that vanishes without a FIN
-  leaves the bridge blocked in `read()` and systemd none the wiser.
+- A broker that vanishes *without* a FIN is only noticed if the keepalive
+  is compiled in — see above, and build the package with
+  `KEEPALIVE=<seconds>` if you want these bridges to spot it. Without it
+  the bridge stays blocked in `read()` and systemd is none the wiser,
+  since from outside it is a healthy process waiting for work.
 
 ## Debian package
 
