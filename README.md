@@ -189,8 +189,7 @@ Notes worth having:
 ## Debian package
 
 `debian/` builds a `smolmqtt` package of everything `make install` lays
-down. smolutils' headers are not packaged anywhere, so the build needs a
-checkout of it beside this tree, or `SMOLUTILSDIR` pointing at one:
+down:
 
 ```
 sudo apt install build-essential debhelper
@@ -198,6 +197,25 @@ git clone https://github.com/fifteenhex/smolutils.git ../smolutils
 dpkg-buildpackage -b -us -uc
 sudo apt install ../smolmqtt_*.deb
 ```
+
+**That smolutils checkout is not optional, and it has to be a sibling of
+this tree.** Its `inc/` headers do the option parsing, the printing and the
+write loops, and they are not packaged anywhere, so the build looks for
+`../smolutils` and stops before compiling anything when it is not there:
+
+```
+SMOLUTILSDIR=/home/you/smolmqtt/../smolutils is not a smolutils checkout.
+```
+
+A checkout somewhere else is fine if you say where it is:
+
+```
+SMOLUTILSDIR=/path/to/smolutils dpkg-buildpackage -b -us -uc
+```
+
+`debuild` scrubs the environment down to a whitelist, though, so there it
+has to be `debuild -e SMOLUTILSDIR -b -us -uc` or the variable is dropped
+on the way and the build stops exactly as above.
 
 The package is built with Debian's own compiler and linker flags, and the
 symbols the build keeps in `<prog>.libc.elf.dbg` end up in the `-dbgsym`
