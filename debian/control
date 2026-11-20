@@ -1,0 +1,29 @@
+Source: smolmqtt
+Section: net
+Priority: optional
+Maintainer: Daniel Palmer <daniel@thingy.jp>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+Homepage: https://github.com/fifteenhex/smolmqtt
+
+Package: smolmqtt
+Architecture: any
+Depends: ${shlibs:Depends},
+         ${misc:Depends},
+Description: small MQTT bridges for files, serial ports and gpio
+ A minimal MQTT 3.1.1 client in one header, plus the programs built on it:
+ .
+  * file2mqtt and mqttfile serve a directory over MQTT and push and pull
+    files from it, chunked and CRC checked.
+  * serial2mqtt and mqtt2pty put a serial port on the broker and give it
+    back as a pty on another machine.
+  * gpio2mqtt publishes gpio edges and drives outputs from messages.
+  * beacon says "I am here" with a small JSON document.
+  * smolmqtt_pub, smolmqtt_sub and smolmqtt_test are the usual one-shots.
+ .
+ There is no TLS, no auth and no DNS: the broker is an IPv4 address on port
+ 1883. The client is written for machines that have no room for a real one.
+ .
+ A systemd user unit template, file2mqtt@.service, runs one file bridge per
+ configuration file in ~/.config/smolmqtt/file2mqtt/.

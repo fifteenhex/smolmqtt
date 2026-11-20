@@ -1,0 +1,31 @@
+#!/usr/bin/make -f
+
+include /usr/share/dpkg/buildflags.mk
+
+# The helpers in smolutils' inc/ are not packaged anywhere, so the build
+# needs a checkout of it: a sibling of this tree by default, or say
+# SMOLUTILSDIR=<path> dpkg-buildpackage ...
+SMOLUTILSDIR ?= $(CURDIR)/../smolutils
+export SMOLUTILSDIR
+
+# smolcommon.mk compiles and links in one command and has no LDFLAGS of its
+# own, so Debian's flags all arrive through LIBC_COPTS (which it sets with
+# ?=, so the environment wins). -std=gnu99 is its own default, kept.
+export LIBC_COPTS = -std=gnu99 $(CPPFLAGS) $(CFLAGS) $(LDFLAGS)
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	@test -f "$(SMOLUTILSDIR)/config.h" || { \
+		echo "SMOLUTILSDIR=$(SMOLUTILSDIR) is not a smolutils checkout."; \
+		echo "Clone https://github.com/fifteenhex/smolutils beside this"; \
+		echo "tree, or build with SMOLUTILSDIR=<path> dpkg-buildpackage."; \
+		exit 1; }
+	dh_auto_build
+
+# The build strips into <prog>.libc.elf and keeps the symbols beside it in
+# <prog>.libc.elf.dbg. Install the latter so dh_strip can put the symbols in
+# the -dbgsym package rather than them being thrown away here.
+override_dh_auto_install:
+	dh_auto_install -- INSTALL_SUFFIX=.libc.elf.dbg

@@ -3,3 +3,12 @@
 *.elf.dbg
 .buildmode.*
 *.tar
+
+# dpkg-buildpackage leavings
+/debian/.debhelper/
+/debian/debhelper-build-stamp
+/debian/files
+/debian/smolmqtt/
+/debian/smolmqtt-dbgsym/
+/debian/*.substvars
+/debian/*.debhelper.log
