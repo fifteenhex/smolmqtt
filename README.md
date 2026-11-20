@@ -114,6 +114,95 @@ symbols in `<prog>.<arch>.elf.dbg` beside it, so one tree holds several
 targets. Add `UAPIDIR=/path/to/uapi/include` when the target's kernel headers
 are not this machine's. `V=1` prints the command lines.
 
+## Installing it
+
+`make install` puts the libc build in `/usr/bin` under plain names (no
+`.libc.elf`), the systemd unit below in `/usr/lib/systemd/user` and the
+example configuration in `/usr/share/doc/smolmqtt/examples`. `DESTDIR`,
+`prefix`, `bindir`, `userunitdir` and `docdir` are all overridable:
+
+```
+make SMOLUTILSDIR=/path/to/smolutils
+sudo make install
+```
+
+The static builds are not installed; `rootfs.tarwak.json` already says where
+they go in a rootfs.
+
+## Running a bridge under systemd
+
+`systemd/file2mqtt@.service` is a **user** unit template: one instance per
+directory served, running as you, with no root anywhere. Each instance reads
+one file named after it:
+
+```
+mkdir -p ~/.config/smolmqtt/file2mqtt
+cp /usr/share/doc/smolmqtt/examples/file2mqtt.conf.example \
+   ~/.config/smolmqtt/file2mqtt/clie.conf
+$EDITOR ~/.config/smolmqtt/file2mqtt/clie.conf     # DIR, BROKER, TOPIC, OPTS
+systemctl --user daemon-reload
+systemctl --user enable --now file2mqtt@clie
+```
+
+So a list of directories and topics is a directory of little conf files, and
+the bridges are `file2mqtt@<name>` for each. `systemctl --user status
+'file2mqtt@*'` and `journalctl --user -u 'file2mqtt@clie'` are the usual
+things; each instance logs under `file2mqtt@<name>`.
+
+One bridge per directory is on purpose. `file2mqtt` serves one directory on
+one topic, and a bridge for each means they are enabled, restarted and
+watched separately, and one directory going wrong does not take the rest
+with it. Two bridges on *one* topic is the thing to avoid: both answer
+every request on it.
+
+If the directories belong to boards listed in
+[clankercontrol](https://github.com/fifteenhex/clankercontrol)'s
+`targets.toml`, its `clank-bridges` writes these conf files and enables the
+instances for you, taking each board's broker and topic from there:
+
+```
+clank-bridges setup --root /srv/tftp ebaz e17
+```
+
+Notes worth having:
+
+- `loginctl enable-linger $USER` is needed for user units to start at boot
+  and keep running when you are not logged in. Without it they come up when
+  you log in and go when the last session ends.
+- A dropped broker exits the bridge, so systemd restarts it every five
+  seconds for ever; the unit turns the start rate limit off so a long
+  outage can never make systemd give up. A bridge that keeps failing is a
+  broker that is not there or a conf file that is wrong -- the journal says
+  which.
+- `OPTS` is split on whitespace, the other three settings are each one
+  argument, so a directory with a space in its name is fine.
+- `ExecStartPre` checks the directory exists, since `file2mqtt` would
+  otherwise sit there answering every request with an error. `systemctl
+  --user status` names the check when it is what failed.
+- A glob (`systemctl --user restart 'file2mqtt@*'`) only matches units
+  systemd has loaded, which includes failed ones from earlier attempts.
+  `systemctl --user reset-failed 'file2mqtt@*'` clears those out.
+- The broker is watched only in the sense that a TCP close is noticed: MQTT
+  keepalive is off in `smolmqtt.h`, so a broker that vanishes without a FIN
+  leaves the bridge blocked in `read()` and systemd none the wiser.
+
+## Debian package
+
+`debian/` builds a `smolmqtt` package of everything `make install` lays
+down. smolutils' headers are not packaged anywhere, so the build needs a
+checkout of it beside this tree, or `SMOLUTILSDIR` pointing at one:
+
+```
+sudo apt install build-essential debhelper
+git clone https://github.com/fifteenhex/smolutils.git ../smolutils
+dpkg-buildpackage -b -us -uc
+sudo apt install ../smolmqtt_*.deb
+```
+
+The package is built with Debian's own compiler and linker flags, and the
+symbols the build keeps in `<prog>.libc.elf.dbg` end up in the `-dbgsym`
+package rather than being thrown away.
+
 ## DTR/DSR flow control
 
 Linux termios only does RTS/CTS, so `-f dtr` is by hand: with a null modem
