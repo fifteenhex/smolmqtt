@@ -24,6 +24,12 @@ override_dh_auto_build:
 		exit 1; }
 	dh_auto_build
 
+# The unit's Documentation= is file:/usr/share/doc/smolmqtt/README.md, and
+# dh_compress would gzip anything in there over 4k -- leaving that link
+# pointing at a file that is not there, which is how it was first shipped.
+override_dh_compress:
+	dh_compress -XREADME.md
+
 # The build strips into <prog>.libc.elf and keeps the symbols beside it in
 # <prog>.libc.elf.dbg. Install the latter so dh_strip can put the symbols in
 # the -dbgsym package rather than them being thrown away here.

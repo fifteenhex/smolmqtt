@@ -1,5 +1,6 @@
 [Unit]
 Description=MQTT file bridge for %i
+Documentation=https://github.com/fifteenhex/smolmqtt
 Documentation=file:/usr/share/doc/smolmqtt/README.md
 
 # The broker is reached by its address and there is no system target a user
