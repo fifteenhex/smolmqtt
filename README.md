@@ -244,6 +244,13 @@ write loops, and they are not packaged anywhere, so the build looks for
 SMOLUTILSDIR=/home/you/smolmqtt/../smolutils is not a smolutils checkout.
 ```
 
+`make deb` does the same, with the smolutils checkout from `SMOLUTILSDIR`
+like every other target, so `make deb SMOLUTILSDIR=/path/to/smolutils`
+needs no environment. The package comes out the same whatever else is on
+that command line: it is built from `debian/rules`, and `make deb
+KEEPALIVE=5` does not reach it. CI builds it this way, installs it and
+runs the roundtrip test from `/usr/bin`.
+
 A checkout somewhere else is fine if you say where it is:
 
 ```

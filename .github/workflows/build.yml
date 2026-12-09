@@ -76,3 +76,49 @@ jobs:
         with:
           name: smolmqtt-rootfs
           path: smolmqtt.x86_64.tar
+
+  deb:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential debhelper mosquitto
+
+      - name: Fetch smolutils
+        run: git clone --depth 1 https://github.com/fifteenhex/smolutils.git
+
+      - name: Build the package
+        run: make deb SMOLUTILSDIR="$PWD/smolutils"
+
+      # dpkg-buildpackage always writes to the parent directory, which
+      # upload-artifact will not reach into
+      - name: Collect the package
+        run: |
+          mkdir deb
+          mv ../smolmqtt*_*.*deb ../smolmqtt_*.buildinfo \
+             ../smolmqtt_*.changes deb/
+          ls -l deb
+
+      - name: Install it and look at what landed
+        run: |
+          sudo apt-get install -y ./deb/smolmqtt_*.deb
+          dpkg -L smolmqtt
+          test -f /usr/lib/systemd/user/file2mqtt@.service
+          test -f /usr/share/doc/smolmqtt/README.md
+
+      - name: Roundtrip the installed build against a local broker
+        run: |
+          printf 'listener 1883\nallow_anonymous true\n' | sudo tee /etc/mosquitto/conf.d/ci.conf
+          sudo systemctl restart mosquitto
+          sleep 1
+          /usr/bin/smolmqtt_test 127.0.0.1
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: smolmqtt-deb
+          path: deb/
