@@ -25,6 +25,7 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 #endif
@@ -51,6 +52,35 @@
  * loops, the byte order and the address parsing are smolutils' (inc/io.h,
  * inc/unaligned.h, inc/net.h), so a checkout of that has to be on the include
  * path. Define VERBOSE before this for a line per packet.
+ *
+ * KEEPALIVE, opt in. By default there is none: the CONNECT says zero and
+ * nothing ever asks the broker whether it is still there, so a broker that
+ * goes without a FIN -- powered off, a cable out, a firewall that starts
+ * dropping -- leaves a blocking read waiting for ever. Define
+ * SMOLMQTT_KEEPALIVE to a number of seconds before including this:
+ *
+ *	#define SMOLMQTT_KEEPALIVE 30
+ *	#include "smolmqtt.h"
+ *
+ * Then the CONNECT declares that keepalive, the socket gets a receive and a
+ * send timeout of the same, and a read that waits a whole window with
+ * nothing arriving sends a PINGREQ rather than carrying on waiting. If the
+ * next window passes with no answer either, the call fails with
+ * -SMOLMQTT_ERR_IO. A dead broker is noticed in two windows instead of
+ * never, and an idle one costs two packets a window.
+ *
+ * The send timeout is the same window, so the keepalive has to be longer
+ * than the slowest write this will ever make; a window a write cannot finish
+ * inside looks exactly like a dead broker.
+ *
+ * Two things follow from where the ping is sent. A program that spends a
+ * long time not reading (beacon, between publishes) is not pinging either,
+ * and the broker drops a client that has said nothing for one and a half
+ * windows -- so publish or smolmqtt_ping() often enough, or leave the
+ * keepalive off and do what beacon does. And a PINGRESP can now turn up
+ * while something is waiting for a CONNACK, a PUBACK or a SUBACK, so those
+ * waits skip it; that part is compiled in either way, because a broker is
+ * free to answer a ping whenever it likes.
  */
 
 #ifndef SMOLMQTT_RXBUF_SZ
@@ -103,17 +133,77 @@ typedef void (*smolmqtt_message_cb)(struct smolmqtt *m,
 				    const struct smolmqtt_message *msg,
 				    void *priv);
 
-/* Exactly len bytes, or the connection is no good any more */
-static inline int __smolmqtt_read_all(struct smolmqtt *m, void *buf, int len)
-{
-	return read_full(m->fd, buf, len) == len ? 0 : -SMOLMQTT_ERR_IO;
-}
-
 static inline int __smolmqtt_write_all(struct smolmqtt *m, const void *buf,
 				       int len)
 {
 	return write_full(m->fd, buf, len) ? -SMOLMQTT_ERR_IO : 0;
 }
+
+#ifdef SMOLMQTT_KEEPALIVE
+/* A PINGREQ with nobody waiting for the answer; the read below asks. */
+static inline int __smolmqtt_ping_req(struct smolmqtt *m)
+{
+	uint8_t req[2] = { SMOLMQTT_PKT_PINGREQ, 0x00 };
+
+	return __smolmqtt_write_all(m, req, sizeof(req));
+}
+
+/*
+ * Exactly len bytes. read_full() cannot be used here: it treats the EAGAIN
+ * from the socket timeout as a failure, and a window with nothing in it is
+ * not one on its own -- ask the broker whether it is there and give up only
+ * if that goes unanswered as well. EINTR is retried, a signal being no
+ * evidence about the connection.
+ */
+static inline int __smolmqtt_read_all(struct smolmqtt *m, void *buf, int len)
+{
+	uint8_t *p = (uint8_t *) buf;
+	int left = len;
+	int pinged = 0;
+
+	while (left) {
+		int n = (int) read(m->fd, p, (size_t) left);
+
+		if (n > 0) {
+			p += n;
+			left -= n;
+			pinged = 0;
+			continue;
+		}
+		if (n == 0)			/* the broker closed */
+			return -SMOLMQTT_ERR_IO;
+		if (errno == EINTR)
+			continue;
+		/* Linux spells EWOULDBLOCK EAGAIN, so one test does both */
+		if (errno != EAGAIN)
+			return -SMOLMQTT_ERR_IO;
+		if (pinged)			/* ping unanswered: it is gone */
+			return -SMOLMQTT_ERR_IO;
+		if (__smolmqtt_ping_req(m))
+			return -SMOLMQTT_ERR_IO;
+		pinged = 1;
+	}
+
+	return 0;
+}
+
+static inline int __smolmqtt_set_timeouts(struct smolmqtt *m)
+{
+	struct timeval tv = { .tv_sec = SMOLMQTT_KEEPALIVE, .tv_usec = 0 };
+
+	if (setsockopt(m->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) ||
+	    setsockopt(m->fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)))
+		return -SMOLMQTT_ERR_SOCKET;
+
+	return 0;
+}
+#else
+/* Exactly len bytes, or the connection is no good any more */
+static inline int __smolmqtt_read_all(struct smolmqtt *m, void *buf, int len)
+{
+	return read_full(m->fd, buf, len) == len ? 0 : -SMOLMQTT_ERR_IO;
+}
+#endif
 
 /* Give the socket up after a failure */
 static inline int __smolmqtt_drop(struct smolmqtt *m, int err)
@@ -165,6 +255,52 @@ static inline int __smolmqtt_read_len(struct smolmqtt *m, uint32_t *value)
 	return -SMOLMQTT_ERR_PROTO;
 }
 
+/*
+ * Read control packets until one of type `want' arrives, and leave its
+ * variable header and payload in buf with the length in *remlen.
+ *
+ * A PINGRESP on the way to something else is skipped rather than being read
+ * as a malformed answer, since the broker answers a ping when it likes and
+ * with SMOLMQTT_KEEPALIVE one can be in flight at any moment. Anything else
+ * that is not `want' is still a protocol error: this is used only where the
+ * next packet is an acknowledgement of what was just sent.
+ */
+static inline int __smolmqtt_await(struct smolmqtt *m, uint8_t want,
+				   uint8_t *buf, uint32_t bufsz,
+				   uint32_t *remlen)
+{
+	for (;;) {
+		uint8_t fixed;
+		uint32_t len;
+		int ret = __smolmqtt_read_all(m, &fixed, 1);
+
+		if (ret)
+			return ret;
+
+		ret = __smolmqtt_read_len(m, &len);
+		if (ret)
+			return ret;
+
+		if (len > bufsz)
+			return -SMOLMQTT_ERR_TOOBIG;
+		if (len) {
+			ret = __smolmqtt_read_all(m, buf, (int) len);
+			if (ret)
+				return ret;
+		}
+
+		if ((fixed & 0xf0) == SMOLMQTT_PKT_PINGRESP &&
+		    want != SMOLMQTT_PKT_PINGRESP)
+			continue;
+		if ((fixed & 0xf0) != want)
+			return -SMOLMQTT_ERR_PROTO;
+
+		*remlen = len;
+
+		return 0;
+	}
+}
+
 static inline uint8_t *__smolmqtt_put_u16(uint8_t *p, uint16_t v)
 {
 	put_unaligned_be16(p, v);
@@ -190,7 +326,8 @@ static inline int smolmqtt_connect(struct smolmqtt *m, const char *broker_ip,
 	uint8_t pkt[256];
 	uint8_t *p = pkt;
 	uint8_t rem[4];
-	uint8_t connack[4];
+	uint8_t ack[16];
+	uint32_t acklen;
 	int nrem;
 	int ret;
 
@@ -207,10 +344,21 @@ static inline int smolmqtt_connect(struct smolmqtt *m, const char *broker_ip,
 	if (connect(m->fd, (struct sockaddr *) &addr, sizeof(addr)) < 0)
 		return __smolmqtt_drop(m, -SMOLMQTT_ERR_CONNECT);
 
+#ifdef SMOLMQTT_KEEPALIVE
+	/* Before the CONNACK read below, which is a blocking read too */
+	ret = __smolmqtt_set_timeouts(m);
+	if (ret)
+		return __smolmqtt_drop(m, ret);
+#endif
+
 	p = __smolmqtt_put_str(p, "MQTT", 4);
 	*p++ = 0x04;			/* protocol level 4 = 3.1.1 */
 	*p++ = 0x02;			/* clean session */
+#ifdef SMOLMQTT_KEEPALIVE
+	p = __smolmqtt_put_u16(p, SMOLMQTT_KEEPALIVE);
+#else
 	p = __smolmqtt_put_u16(p, 0);	/* keepalive disabled */
+#endif
 	p = __smolmqtt_put_str(p, client_id, strlen(client_id));
 
 	nrem = __smolmqtt_encode_len((uint32_t) (p - pkt), rem);
@@ -220,14 +368,16 @@ static inline int smolmqtt_connect(struct smolmqtt *m, const char *broker_ip,
 	    __smolmqtt_write_all(m, pkt, p - pkt))
 		return __smolmqtt_drop(m, -SMOLMQTT_ERR_IO);
 
-	ret = __smolmqtt_read_all(m, connack, sizeof(connack));
+	ret = __smolmqtt_await(m, SMOLMQTT_PKT_CONNACK, ack, sizeof(ack),
+			       &acklen);
 	if (ret)
 		return __smolmqtt_drop(m, ret);
 
-	if (connack[0] != SMOLMQTT_PKT_CONNACK || connack[1] != 0x02)
+	/* Session-present flag then the return code */
+	if (acklen < 2)
 		return __smolmqtt_drop(m, -SMOLMQTT_ERR_PROTO);
 
-	if (connack[3] != 0)
+	if (ack[1] != 0)
 		return __smolmqtt_drop(m, -SMOLMQTT_ERR_REFUSED);
 
 	verbose("smolmqtt: connected to %s:%d as '%s'\n", broker_ip, port,
@@ -279,13 +429,14 @@ static inline int smolmqtt_publish(struct smolmqtt *m, const char *topic,
 		return -SMOLMQTT_ERR_IO;
 
 	if (qos == 1) {
-		uint8_t puback[4];
+		uint8_t ack[16];
+		uint32_t acklen;
 
-		ret = __smolmqtt_read_all(m, puback, sizeof(puback));
+		ret = __smolmqtt_await(m, SMOLMQTT_PKT_PUBACK, ack,
+				       sizeof(ack), &acklen);
 		if (ret)
 			return ret;
-		if (puback[0] != SMOLMQTT_PKT_PUBACK ||
-		    get_unaligned_be16(puback + 2) != packet_id)
+		if (acklen < 2 || get_unaligned_be16(ack) != packet_id)
 			return -SMOLMQTT_ERR_PROTO;
 	}
 
@@ -303,7 +454,8 @@ static inline int smolmqtt_subscribe(struct smolmqtt *m, const char *topic,
 	uint8_t vh[256];
 	uint8_t *p = vh;
 	uint16_t packet_id;
-	uint8_t suback[5];
+	uint8_t ack[16];
+	uint32_t acklen;
 	int nrem, ret;
 
 	packet_id = m->next_packet_id++;
@@ -322,18 +474,19 @@ static inline int smolmqtt_subscribe(struct smolmqtt *m, const char *topic,
 	    __smolmqtt_write_all(m, vh, p - vh))
 		return -SMOLMQTT_ERR_IO;
 
-	ret = __smolmqtt_read_all(m, suback, sizeof(suback));
+	ret = __smolmqtt_await(m, SMOLMQTT_PKT_SUBACK, ack, sizeof(ack),
+			       &acklen);
 	if (ret)
 		return ret;
 
-	if (suback[0] != SMOLMQTT_PKT_SUBACK ||
-	    get_unaligned_be16(suback + 2) != packet_id)
+	/* The packet id then one return code per topic filter, so three */
+	if (acklen < 3 || get_unaligned_be16(ack) != packet_id)
 		return -SMOLMQTT_ERR_PROTO;
-	if (suback[4] & 0x80)
+	if (ack[2] & 0x80)
 		return -SMOLMQTT_ERR_REFUSED;
 
 	verbose("smolmqtt: subscribed to '%s' (granted qos %u)\n", topic,
-		suback[4]);
+		ack[2]);
 
 	return 0;
 }
@@ -416,17 +569,17 @@ static inline int smolmqtt_poll(struct smolmqtt *m, smolmqtt_message_cb cb,
 static inline int smolmqtt_ping(struct smolmqtt *m)
 {
 	uint8_t req[2] = { SMOLMQTT_PKT_PINGREQ, 0x00 };
-	uint8_t resp[2];
+	uint8_t ack[16];
+	uint32_t acklen;
 	int ret;
 
 	if (__smolmqtt_write_all(m, req, sizeof(req)))
 		return -SMOLMQTT_ERR_IO;
 
-	ret = __smolmqtt_read_all(m, resp, sizeof(resp));
+	ret = __smolmqtt_await(m, SMOLMQTT_PKT_PINGRESP, ack, sizeof(ack),
+			       &acklen);
 	if (ret)
 		return ret;
-	if (resp[0] != SMOLMQTT_PKT_PINGRESP)
-		return -SMOLMQTT_ERR_PROTO;
 
 	return 0;
 }

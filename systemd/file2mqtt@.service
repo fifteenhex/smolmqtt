@@ -1,0 +1,45 @@
+[Unit]
+Description=MQTT file bridge for %i
+Documentation=https://github.com/fifteenhex/smolmqtt
+Documentation=file:/usr/share/doc/smolmqtt/README.md
+
+# The broker is reached by its address and there is no system target a user
+# unit can order against anyway, so nothing here waits for the network: a
+# connect that fails because it is not up yet exits, and the restart below
+# tries again.  That makes the start rate limit the wrong thing to have --
+# an outage must never be able to make systemd give up on the bridge.
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+
+# A default for the one optional setting, so a conf file that leaves OPTS out
+# does not get a "referenced but unset" notice in the journal every start.
+# The conf file is read after this and wins.
+Environment=OPTS=
+
+# One file per bridge, named after the instance:
+#   ~/.config/smolmqtt/file2mqtt/<instance>.conf
+# It must set DIR, BROKER and TOPIC, and may set OPTS.  A missing file is an
+# error on purpose -- a bridge serving a default directory would be worse.
+EnvironmentFile=%E/smolmqtt/file2mqtt/%i.conf
+
+# file2mqtt does not create the directory and does not complain about one
+# that is not there -- it would just answer every request with an error.
+ExecStartPre=/usr/bin/test -d ${DIR}
+
+# $OPTS is split on whitespace (and contributes nothing when empty), the rest
+# are one argument each, so a directory with a space in it still works.
+ExecStart=/usr/bin/file2mqtt $OPTS ${DIR} ${BROKER} ${TOPIC}
+
+# A dropped broker, or one not up yet, exits 1; that is reported as a failure
+# and then retried, for ever.  A unit that keeps failing every five seconds
+# is a broker that is not there, or a conf file that is wrong.
+Restart=always
+RestartSec=5
+
+NoNewPrivileges=yes
+SyslogIdentifier=file2mqtt@%i
+
+[Install]
+WantedBy=default.target

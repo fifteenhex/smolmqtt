@@ -10,10 +10,41 @@ libc or as a fully static binary with nolibc + nolibc-extensions.
 - CONNECT / CONNACK
 - PUBLISH, QoS 0 and QoS 1 (waits for the PUBACK)
 - SUBSCRIBE / SUBACK, with a callback for incoming messages
-- PINGREQ (keepalive) and DISCONNECT
+- PINGREQ (keepalive, opt-in) and DISCONNECT
 
 No auth, no TLS, no QoS 2. The broker address is an IPv4 dotted-quad, so
 there is no DNS.
+
+## Keepalive
+
+There is none by default, which means a broker that goes away *without*
+closing the socket — powered off, a cable pulled, a firewall that starts
+dropping — leaves a blocking read waiting for ever. Define
+`SMOLMQTT_KEEPALIVE` to a number of seconds before including the header to
+turn it on:
+
+```c
+#define SMOLMQTT_KEEPALIVE 30
+#include "smolmqtt.h"
+```
+
+The CONNECT then declares that keepalive, the socket gets a receive and send
+timeout to match, and a read that waits a whole window with nothing arriving
+sends a PINGREQ instead of waiting longer. If the window after that passes
+unanswered, the call returns `-SMOLMQTT_ERR_IO`: a dead broker shows up in
+two windows rather than never. Measured against a frozen broker with a 2
+second keepalive, it is noticed in 4.0 s; with the keepalive off the same
+client is still blocked in `read()` when the test gives up.
+
+`make KEEPALIVE=30` turns it on for every program built here. Two things to
+know before using it:
+
+- The ping is sent from inside a blocking read, so a program that spends
+  minutes not reading is not pinging either, and a broker drops a client
+  that has said nothing for one and a half windows. `beacon` is that
+  program, and it does not need this — it sets its own socket timeouts.
+- The send timeout is the same window, so the keepalive has to be longer
+  than the slowest write the program will ever make.
 
 ## Using it
 
@@ -113,6 +144,115 @@ make SMOL_ARCH=x86_64 CROSS_COMPILE=x86_64-linux-gnu- NOPIE=1 \
 symbols in `<prog>.<arch>.elf.dbg` beside it, so one tree holds several
 targets. Add `UAPIDIR=/path/to/uapi/include` when the target's kernel headers
 are not this machine's. `V=1` prints the command lines.
+
+## Installing it
+
+`make install` puts the libc build in `/usr/bin` under plain names (no
+`.libc.elf`), the systemd unit below in `/usr/lib/systemd/user` and the
+example configuration in `/usr/share/doc/smolmqtt/examples`. `DESTDIR`,
+`prefix`, `bindir`, `userunitdir` and `docdir` are all overridable:
+
+```
+make SMOLUTILSDIR=/path/to/smolutils
+sudo make install
+```
+
+The static builds are not installed; `rootfs.tarwak.json` already says where
+they go in a rootfs.
+
+## Running a bridge under systemd
+
+`systemd/file2mqtt@.service` is a **user** unit template: one instance per
+directory served, running as you, with no root anywhere. Each instance reads
+one file named after it:
+
+```
+mkdir -p ~/.config/smolmqtt/file2mqtt
+cp /usr/share/doc/smolmqtt/examples/file2mqtt.conf.example \
+   ~/.config/smolmqtt/file2mqtt/clie.conf
+$EDITOR ~/.config/smolmqtt/file2mqtt/clie.conf     # DIR, BROKER, TOPIC, OPTS
+systemctl --user daemon-reload
+systemctl --user enable --now file2mqtt@clie
+```
+
+So a list of directories and topics is a directory of little conf files, and
+the bridges are `file2mqtt@<name>` for each. `systemctl --user status
+'file2mqtt@*'` and `journalctl --user -u 'file2mqtt@clie'` are the usual
+things; each instance logs under `file2mqtt@<name>`.
+
+One bridge per directory is on purpose. `file2mqtt` serves one directory on
+one topic, and a bridge for each means they are enabled, restarted and
+watched separately, and one directory going wrong does not take the rest
+with it. Two bridges on *one* topic is the thing to avoid: both answer
+every request on it.
+
+If the directories belong to boards listed in
+[clankercontrol](https://github.com/fifteenhex/clankercontrol)'s
+`targets.toml`, its `clank-bridges` writes these conf files and enables the
+instances for you, taking each board's broker and topic from there:
+
+```
+clank-bridges setup --root /srv/tftp ebaz e17
+```
+
+Notes worth having:
+
+- `loginctl enable-linger $USER` is needed for user units to start at boot
+  and keep running when you are not logged in. Without it they come up when
+  you log in and go when the last session ends.
+- A dropped broker exits the bridge, so systemd restarts it every five
+  seconds for ever; the unit turns the start rate limit off so a long
+  outage can never make systemd give up. A bridge that keeps failing is a
+  broker that is not there or a conf file that is wrong -- the journal says
+  which.
+- `OPTS` is split on whitespace, the other three settings are each one
+  argument, so a directory with a space in its name is fine.
+- `ExecStartPre` checks the directory exists, since `file2mqtt` would
+  otherwise sit there answering every request with an error. `systemctl
+  --user status` names the check when it is what failed.
+- A glob (`systemctl --user restart 'file2mqtt@*'`) only matches units
+  systemd has loaded, which includes failed ones from earlier attempts.
+  `systemctl --user reset-failed 'file2mqtt@*'` clears those out.
+- A broker that vanishes *without* a FIN is only noticed if the keepalive
+  is compiled in — see above, and build the package with
+  `KEEPALIVE=<seconds>` if you want these bridges to spot it. Without it
+  the bridge stays blocked in `read()` and systemd is none the wiser,
+  since from outside it is a healthy process waiting for work.
+
+## Debian package
+
+`debian/` builds a `smolmqtt` package of everything `make install` lays
+down:
+
+```
+sudo apt install build-essential debhelper
+git clone https://github.com/fifteenhex/smolutils.git ../smolutils
+dpkg-buildpackage -b -us -uc
+sudo apt install ../smolmqtt_*.deb
+```
+
+**That smolutils checkout is not optional, and it has to be a sibling of
+this tree.** Its `inc/` headers do the option parsing, the printing and the
+write loops, and they are not packaged anywhere, so the build looks for
+`../smolutils` and stops before compiling anything when it is not there:
+
+```
+SMOLUTILSDIR=/home/you/smolmqtt/../smolutils is not a smolutils checkout.
+```
+
+A checkout somewhere else is fine if you say where it is:
+
+```
+SMOLUTILSDIR=/path/to/smolutils dpkg-buildpackage -b -us -uc
+```
+
+`debuild` scrubs the environment down to a whitelist, though, so there it
+has to be `debuild -e SMOLUTILSDIR -b -us -uc` or the variable is dropped
+on the way and the build stops exactly as above.
+
+The package is built with Debian's own compiler and linker flags, and the
+symbols the build keeps in `<prog>.libc.elf.dbg` end up in the `-dbgsym`
+package rather than being thrown away.
 
 ## DTR/DSR flow control
 

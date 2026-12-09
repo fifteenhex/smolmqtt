@@ -35,9 +35,46 @@ ifneq ($(filter $(SMOL_ARCH),sh3 sh4),)
 COPTS := $(filter-out -flto,$(COPTS))
 endif
 
+# smolmqtt.h's keepalive is opt-in; KEEPALIVE=<seconds> turns it on for every
+# program built here. Worth it for the ones that sit in a poll loop waiting
+# for the broker to say something -- file2mqtt, mqtt2pty, serial2mqtt --
+# since without it a broker that goes without a FIN never comes back as an
+# error. beacon has no use for it: it sets its own socket timeouts and spends
+# most of its life not reading at all.
+ifdef KEEPALIVE
+COPTS += -DSMOLMQTT_KEEPALIVE=$(KEEPALIVE)
+LIBC_COPTS += -DSMOLMQTT_KEEPALIVE=$(KEEPALIVE)
+endif
+
 LIBC_ELFS := $(addsuffix .libc.elf,$(PROGS))
 
 all: $(LIBC_ELFS)
+
+# Installing the libc build, for a package or straight onto a machine. The
+# static builds are not installed: they exist to be put in a rootfs tarball,
+# which rootfs.tarwak.json already describes.
+prefix ?= /usr
+bindir ?= $(prefix)/bin
+userunitdir ?= $(prefix)/lib/systemd/user
+docdir ?= $(prefix)/share/doc/smolmqtt
+
+# Which of the two libc builds lands in bindir: the stripped one, unless a
+# packager wants the symbols kept so its own strip can file them away.
+INSTALL_SUFFIX ?= .libc.elf
+
+install: $(LIBC_ELFS)
+	$(MSG) INSTALL $(DESTDIR)$(bindir)
+	$(Q)install -d $(DESTDIR)$(bindir)
+	$(Q)for p in $(PROGS); do \
+		install -m 0755 $$p$(INSTALL_SUFFIX) \
+			$(DESTDIR)$(bindir)/$$p || exit 1; \
+	done
+	$(MSG) INSTALL $(DESTDIR)$(userunitdir)
+	$(Q)install -d $(DESTDIR)$(userunitdir)
+	$(Q)install -m 0644 'systemd/file2mqtt@.service' $(DESTDIR)$(userunitdir)/
+	$(Q)install -d $(DESTDIR)$(docdir)/examples
+	$(Q)install -m 0644 systemd/file2mqtt.conf.example \
+		$(DESTDIR)$(docdir)/examples/
 
 ifdef SMOL_ARCH
 ELFS := $(addsuffix .$(SMOL_SUFFIX).elf,$(PROGS))
@@ -56,6 +93,6 @@ $(TARBALL): rootfs.tarwak.json $(ELFS)
 endif
 endif
 
-.PHONY: all clean
+.PHONY: all clean install
 clean:
 	$(Q)rm -f .buildmode.* *.elf *.elf.dbg *.tar
