@@ -76,6 +76,24 @@ install: $(LIBC_ELFS)
 	$(Q)install -m 0644 systemd/file2mqtt.conf.example \
 		$(DESTDIR)$(docdir)/examples/
 
+# The Debian package, with debian/rules exactly as it is. dpkg-buildpackage
+# puts the .deb, .buildinfo and .changes in the directory above this one --
+# it has no option to put them anywhere else -- and runs `debian/rules
+# clean` first, which takes the libc builds here with it.
+#
+# The smolutils checkout is handed over as an absolute path, since the
+# package is built from debian/rules and not from here. Everything else this
+# make was given is not: MAKEFLAGS would carry command line variables into
+# the inner make, where they override what debian/rules sets (a KEEPALIVE=
+# here would replace the package's own), and the package should come out the
+# same however this target was invoked.
+.PHONY: deb
+deb:
+	$(MSG) DEB ../smolmqtt_*.deb
+	$(Q)env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL \
+		SMOLUTILSDIR=$(abspath $(SMOLUTILSDIR)) \
+		dpkg-buildpackage -b -us -uc
+
 ifdef SMOL_ARCH
 ELFS := $(addsuffix .$(SMOL_SUFFIX).elf,$(PROGS))
 TARBALL := smolmqtt.$(SMOL_SUFFIX).tar
