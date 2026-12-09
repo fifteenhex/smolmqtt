@@ -13,6 +13,12 @@ export SMOLUTILSDIR
 # ?=, so the environment wins). -std=gnu99 is its own default, kept.
 export LIBC_COPTS = -std=gnu99 $(CPPFLAGS) $(CFLAGS) $(LDFLAGS)
 
+# The packaged file2mqtt runs as a systemd unit that restarts it, which only
+# helps if it exits: without a keepalive a broker that goes away without a
+# FIN leaves it blocked in read() for ever. 30 seconds notices that within a
+# minute. The Makefile applies it to file2mqtt alone; see the comment there.
+export KEEPALIVE = 30
+
 %:
 	dh $@
 

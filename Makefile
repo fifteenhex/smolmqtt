@@ -35,15 +35,17 @@ ifneq ($(filter $(SMOL_ARCH),sh3 sh4),)
 COPTS := $(filter-out -flto,$(COPTS))
 endif
 
-# smolmqtt.h's keepalive is opt-in; KEEPALIVE=<seconds> turns it on for every
-# program built here. Worth it for the ones that sit in a poll loop waiting
-# for the broker to say something -- file2mqtt, mqtt2pty, serial2mqtt --
-# since without it a broker that goes without a FIN never comes back as an
-# error. beacon has no use for it: it sets its own socket timeouts and spends
-# most of its life not reading at all.
+# smolmqtt.h's keepalive is opt-in; KEEPALIVE=<seconds> turns it on for the
+# programs that can use it, which is only file2mqtt. The ping goes out from
+# inside a blocking read, and file2mqtt is the one program here that waits
+# for the broker in smolmqtt_poll(). mqtt2pty and serial2mqtt wait in their
+# own poll() with no timeout, so they would declare a keepalive, never ping,
+# and be dropped by the broker after a window and a half of quiet. beacon
+# spends most of its life not reading at all and sets its own timeouts.
+KEEPALIVE_PROGS := file2mqtt
 ifdef KEEPALIVE
-COPTS += -DSMOLMQTT_KEEPALIVE=$(KEEPALIVE)
-LIBC_COPTS += -DSMOLMQTT_KEEPALIVE=$(KEEPALIVE)
+$(addsuffix .libc.elf.dbg,$(KEEPALIVE_PROGS)): \
+	LIBC_COPTS += -DSMOLMQTT_KEEPALIVE=$(KEEPALIVE)
 endif
 
 LIBC_ELFS := $(addsuffix .libc.elf,$(PROGS))
@@ -78,6 +80,12 @@ install: $(LIBC_ELFS)
 
 ifdef SMOL_ARCH
 ELFS := $(addsuffix .$(SMOL_SUFFIX).elf,$(PROGS))
+
+ifdef KEEPALIVE
+$(addsuffix .$(SMOL_SUFFIX).elf.dbg,$(KEEPALIVE_PROGS)): \
+	COPTS += -DSMOLMQTT_KEEPALIVE=$(KEEPALIVE)
+endif
+
 TARBALL := smolmqtt.$(SMOL_SUFFIX).tar
 
 all: $(ELFS)

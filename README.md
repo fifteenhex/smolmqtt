@@ -36,13 +36,17 @@ two windows rather than never. Measured against a frozen broker with a 2
 second keepalive, it is noticed in 4.0 s; with the keepalive off the same
 client is still blocked in `read()` when the test gives up.
 
-`make KEEPALIVE=30` turns it on for every program built here. Two things to
-know before using it:
+`make KEEPALIVE=30` turns it on for `file2mqtt`, the one program here that
+can use it, and the Debian package is built that way. Two things to know
+before using it anywhere else:
 
 - The ping is sent from inside a blocking read, so a program that spends
   minutes not reading is not pinging either, and a broker drops a client
   that has said nothing for one and a half windows. `beacon` is that
   program, and it does not need this — it sets its own socket timeouts.
+  `mqtt2pty` and `serial2mqtt` are too, less obviously: they wait in their
+  own `poll()` with no timeout and only call into smolmqtt once the socket
+  is readable, so they would never ping either.
 - The send timeout is the same window, so the keepalive has to be longer
   than the slowest write the program will ever make.
 
@@ -213,11 +217,11 @@ Notes worth having:
 - A glob (`systemctl --user restart 'file2mqtt@*'`) only matches units
   systemd has loaded, which includes failed ones from earlier attempts.
   `systemctl --user reset-failed 'file2mqtt@*'` clears those out.
-- A broker that vanishes *without* a FIN is only noticed if the keepalive
-  is compiled in — see above, and build the package with
-  `KEEPALIVE=<seconds>` if you want these bridges to spot it. Without it
-  the bridge stays blocked in `read()` and systemd is none the wiser,
-  since from outside it is a healthy process waiting for work.
+- A broker that vanishes *without* a FIN is only noticed because the
+  package builds `file2mqtt` with a 30 second keepalive (see above): it
+  exits within a minute and the unit restarts it. A `file2mqtt` built
+  without `KEEPALIVE=` stays blocked in `read()` and systemd is none the
+  wiser, since from outside it is a healthy process waiting for work.
 
 ## Debian package
 
