@@ -36,17 +36,25 @@ two windows rather than never. Measured against a frozen broker with a 2
 second keepalive, it is noticed in 4.0 s; with the keepalive off the same
 client is still blocked in `read()` when the test gives up.
 
-`make KEEPALIVE=30` turns it on for `file2mqtt`, the one program here that
-can use it, and the Debian package is built that way. Two things to know
-before using it anywhere else:
+`serial2mqtt` always has a keepalive, 30 s unless `make KEEPALIVE=<s>` says
+otherwise. It pings from its own poll loop every window, takes a window with
+nothing at all back from the broker as the broker gone, and then connects
+again (1 s, doubling to 30 s between tries) with the serial port held open,
+so a bridge comes back by itself after a broker restart, however it was
+started. Against a frozen stub broker with a 2 s keepalive: noticed in
+2.1 s, reconnected 2.0 s after a new broker came up, data both ways after.
+
+`make KEEPALIVE=30` turns it on for `file2mqtt` too, and the Debian package
+is built that way. Two things to know before using it anywhere else:
 
 - The ping is sent from inside a blocking read, so a program that spends
   minutes not reading is not pinging either, and a broker drops a client
   that has said nothing for one and a half windows. `beacon` is that
   program, and it does not need this — it sets its own socket timeouts.
-  `mqtt2pty` and `serial2mqtt` are too, less obviously: they wait in their
-  own `poll()` with no timeout and only call into smolmqtt once the socket
-  is readable, so they would never ping either.
+  `mqtt2pty` is too, less obviously: it waits in its own `poll()` with no
+  timeout and only calls into smolmqtt once the socket is readable, so it
+  would never ping either. (`serial2mqtt` did the same and now pings for
+  itself; see above.)
 - The send timeout is the same window, so the keepalive has to be longer
   than the slowest write the program will ever make.
 
