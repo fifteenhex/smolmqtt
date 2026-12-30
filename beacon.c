@@ -19,6 +19,13 @@
  * intervals can take the host to be gone, and "uptime" going backwards is
  * a reboot. Losing the broker is retried every interval, so this can be
  * started at boot and left alone.
+ *
+ * The retained beacon is taken off the broker when this goes: the
+ * connection's Last Will is an empty retained message on <topic>, and it
+ * declares a keepalive of one interval, which the publishes keep up, so a
+ * host that loses power or its network is dropped by the broker after an
+ * interval and a half and its beacon cleared, as is one whose beacon is
+ * killed. A retained beacon is therefore a host that is there.
  */
 #include "smolmqtt.h"
 
@@ -171,6 +178,7 @@ int main(int argc, char **argv, char **envp)
 {
 	struct beacon b = { .interval = DEFAULT_INTERVAL };
 	struct smolmqtt m = { .fd = -1 };
+	struct smolmqtt_will will = { .qos = 1, .retain = true };
 	struct utsname u = { 0 };
 	const char *name = NULL;
 	const char *broker;
@@ -231,11 +239,15 @@ int main(int argc, char **argv, char **envp)
 
 	snprintf(clientid, sizeof(clientid), "beacon-%d", (int) getpid());
 
+	will.topic = b.topic;
+	/* A keepalive is 16 bits; past that, only a clean loss clears it */
+	m.keepalive = b.interval <= 0xffff ? (uint16_t) b.interval : 0;
+
 	/* A write to a broker that has gone is an error, not the end */
 	signal_catch(SIGPIPE, SIG_IGN, 0);
 
 	for (;;) {
-		ret = smolmqtt_connect(&m, broker, 1883, clientid);
+		ret = smolmqtt_connect_will(&m, broker, 1883, clientid, &will);
 		if (ret) {
 			error("connect failed: %d, retrying in %us\n", ret,
 			      b.interval);

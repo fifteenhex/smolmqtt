@@ -118,6 +118,12 @@ struct smolmqtt {
 	int fd;
 	uint16_t next_packet_id;
 	long last_tx;		/* SMOLMQTT_KEEPALIVE: when we last sent */
+	/*
+	 * Without SMOLMQTT_KEEPALIVE: the keepalive the CONNECT declares, 0 for
+	 * none. Only declared: nothing here pings, so the program has to send
+	 * something every window itself (beacon publishes every interval).
+	 */
+	uint16_t keepalive;
 };
 
 /*
@@ -420,7 +426,7 @@ static inline int smolmqtt_connect_will(struct smolmqtt *m,
 #ifdef SMOLMQTT_KEEPALIVE
 	p = __smolmqtt_put_u16(p, SMOLMQTT_KEEPALIVE);
 #else
-	p = __smolmqtt_put_u16(p, 0);	/* keepalive disabled */
+	p = __smolmqtt_put_u16(p, m->keepalive);
 #endif
 	p = __smolmqtt_put_str(p, client_id, strlen(client_id));
 	if (will) {

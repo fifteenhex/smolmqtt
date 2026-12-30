@@ -126,7 +126,10 @@ Everything is `static inline`; include it in one translation unit.
   watcher that has seen nothing for a couple of `interval`s can take the
   host to be gone, and `uptime` going backwards is a reboot. The broker
   going away is retried every interval, so it can be started at boot and
-  left alone. No IPv6 yet.
+  left alone. The retained beacon goes when the host does: the connection
+  declares a keepalive of one interval and has an empty retained Last
+  Will, so a beacon that is killed, or a host that loses power or its
+  network, is cleared within an interval and a half. No IPv6 yet.
 - `bridged [-n name] [-t base] [-s serial2mqtt] [-r root] <broker_ip>` -- a
   serial bridge provider, below.
 - `bridgectl [-t base] [-w seconds] <broker_ip> list | query <provider> |
