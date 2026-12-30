@@ -7,7 +7,7 @@ libc or as a fully static binary with nolibc + nolibc-extensions.
 
 `smolmqtt.h` implements the minimum of the protocol:
 
-- CONNECT / CONNACK
+- CONNECT / CONNACK, with a Last Will if asked (`smolmqtt_connect_will()`)
 - PUBLISH, QoS 0 and QoS 1 (waits for the PUBACK)
 - SUBSCRIBE / SUBACK, with a callback for incoming messages
 - PINGREQ (keepalive, opt-in) and DISCONNECT
