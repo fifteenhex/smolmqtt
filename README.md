@@ -44,8 +44,10 @@ so a bridge comes back by itself after a broker restart, however it was
 started. Against a frozen stub broker with a 2 s keepalive: noticed in
 2.1 s, reconnected 2.0 s after a new broker came up, data both ways after.
 
-`make KEEPALIVE=30` turns it on for `file2mqtt` too, and the Debian package
-is built that way. Two things to know before using it anywhere else:
+`file2mqtt` always has one too, 30 s unless `make KEEPALIVE=<s>` says
+otherwise: the library pings from inside its blocking read, and when the
+broker is gone `file2mqtt` says so and exits, for whatever started it to
+start it again. Two things to know before using it anywhere else:
 
 - The ping is sent from inside a blocking read, so a program that spends
   minutes not reading is not pinging either, and a broker drops a client
@@ -278,11 +280,8 @@ Notes worth having:
 - A glob (`systemctl --user restart 'file2mqtt@*'`) only matches units
   systemd has loaded, which includes failed ones from earlier attempts.
   `systemctl --user reset-failed 'file2mqtt@*'` clears those out.
-- A broker that vanishes *without* a FIN is only noticed because the
-  package builds `file2mqtt` with a 30 second keepalive (see above): it
-  exits within a minute and the unit restarts it. A `file2mqtt` built
-  without `KEEPALIVE=` stays blocked in `read()` and systemd is none the
-  wiser, since from outside it is a healthy process waiting for work.
+- A broker that vanishes *without* a FIN is noticed by `file2mqtt`'s
+  keepalive (see above): it exits within a minute and the unit restarts it.
 
 ## Debian package
 

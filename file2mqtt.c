@@ -14,7 +14,15 @@
  * written straight to <name>.part at their offset, and the finished file is
  * only renamed into place once its size and CRC match what the sender
  * promised.
+ *
+ * The broker connection has a keepalive, 30 s unless built with
+ * KEEPALIVE=<seconds>: a broker that goes away without a FIN is noticed
+ * within two windows, and file2mqtt exits so that whatever started it can
+ * start it again.
  */
+#ifndef SMOLMQTT_KEEPALIVE
+#define SMOLMQTT_KEEPALIVE	30
+#endif
 #include "filemqtt.h"
 #include "smolmqtt.h"
 
@@ -528,10 +536,10 @@ int main(int argc, char **argv, char **envp)
 	c.topic_req = t_req;
 	c.topic_in = t_in;
 
-	for (;;) {
-		if (smolmqtt_poll(&m, on_mqtt, &c))
-			break;
-	}
+	do
+		ret = smolmqtt_poll(&m, on_mqtt, &c);
+	while (!ret);
+	error("lost the broker: %d\n", ret);
 
 	smolmqtt_disconnect(&m);
 	push_reset(&b);
