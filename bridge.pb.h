@@ -14,7 +14,10 @@ typedef enum bridgectl_Version {
     bridgectl_Version_VERSION_UNSPECIFIED = 0,
     /* Bump on any change an older peer would misread. A new field with a
  new tag, or a new enum value an old peer can ignore, is not one. */
-    bridgectl_Version_VERSION_CURRENT = 1
+    bridgectl_Version_VERSION_1 = 1,
+    /* BridgeUp.pace_ms: a version 1 provider would ignore it and start the
+ bridge unpaced. A provider takes requests of any version up to its own. */
+    bridgectl_Version_VERSION_CURRENT = 2
 } bridgectl_Version;
 
 typedef enum bridgectl_BridgeStatus {
@@ -57,6 +60,7 @@ typedef struct bridgectl_Bridge {
     int32_t pid; /* serial2mqtt's, while running */
     uint32_t starts;
     int32_t last_exit; /* wait status of the last exit */
+    uint32_t pace_ms;
 } bridgectl_Bridge;
 
 typedef struct bridgectl_State {
@@ -78,6 +82,9 @@ typedef struct bridgectl_BridgeUp {
     char adapter[48];
     char topic[64];
     uint32_t baud; /* 115200 when 0 */
+    /* serial2mqtt -d: after each character to the port, wait this many ms.
+ For a board with no flow control. 0 is none, at most 10000. */
+    uint32_t pace_ms;
 } bridgectl_BridgeUp;
 
 typedef struct bridgectl_BridgeDown {
@@ -143,17 +150,17 @@ extern "C" {
 
 /* Initializer values for message structs */
 #define bridgectl_Adapter_init_default           {"", "", 0, 0, "", "", "", ""}
-#define bridgectl_Bridge_init_default            {"", "", "", 0, ENUM_bridgectl_BridgeStatus_MIN, 0, 0, 0}
+#define bridgectl_Bridge_init_default            {"", "", "", 0, ENUM_bridgectl_BridgeStatus_MIN, 0, 0, 0, 0}
 #define bridgectl_State_init_default             {ENUM_bridgectl_Version_MIN, "", 0, 0, 0, {bridgectl_Adapter_init_default, bridgectl_Adapter_init_default, bridgectl_Adapter_init_default, bridgectl_Adapter_init_default, bridgectl_Adapter_init_default, bridgectl_Adapter_init_default, bridgectl_Adapter_init_default, bridgectl_Adapter_init_default, bridgectl_Adapter_init_default, bridgectl_Adapter_init_default, bridgectl_Adapter_init_default, bridgectl_Adapter_init_default}, 0, {bridgectl_Bridge_init_default, bridgectl_Bridge_init_default, bridgectl_Bridge_init_default, bridgectl_Bridge_init_default, bridgectl_Bridge_init_default, bridgectl_Bridge_init_default, bridgectl_Bridge_init_default, bridgectl_Bridge_init_default}}
-#define bridgectl_BridgeUp_init_default          {"", "", 0}
+#define bridgectl_BridgeUp_init_default          {"", "", 0, 0}
 #define bridgectl_BridgeDown_init_default        {""}
 #define bridgectl_Query_init_default             {0}
 #define bridgectl_Request_init_default           {ENUM_bridgectl_Version_MIN, 0, "", 0, {bridgectl_Query_init_default}}
 #define bridgectl_Reply_init_default             {ENUM_bridgectl_Version_MIN, 0, ENUM_bridgectl_Result_MIN, "", false, bridgectl_State_init_default}
 #define bridgectl_Adapter_init_zero              {"", "", 0, 0, "", "", "", ""}
-#define bridgectl_Bridge_init_zero               {"", "", "", 0, ENUM_bridgectl_BridgeStatus_MIN, 0, 0, 0}
+#define bridgectl_Bridge_init_zero               {"", "", "", 0, ENUM_bridgectl_BridgeStatus_MIN, 0, 0, 0, 0}
 #define bridgectl_State_init_zero                {ENUM_bridgectl_Version_MIN, "", 0, 0, 0, {bridgectl_Adapter_init_zero, bridgectl_Adapter_init_zero, bridgectl_Adapter_init_zero, bridgectl_Adapter_init_zero, bridgectl_Adapter_init_zero, bridgectl_Adapter_init_zero, bridgectl_Adapter_init_zero, bridgectl_Adapter_init_zero, bridgectl_Adapter_init_zero, bridgectl_Adapter_init_zero, bridgectl_Adapter_init_zero, bridgectl_Adapter_init_zero}, 0, {bridgectl_Bridge_init_zero, bridgectl_Bridge_init_zero, bridgectl_Bridge_init_zero, bridgectl_Bridge_init_zero, bridgectl_Bridge_init_zero, bridgectl_Bridge_init_zero, bridgectl_Bridge_init_zero, bridgectl_Bridge_init_zero}}
-#define bridgectl_BridgeUp_init_zero             {"", "", 0}
+#define bridgectl_BridgeUp_init_zero             {"", "", 0, 0}
 #define bridgectl_BridgeDown_init_zero           {""}
 #define bridgectl_Query_init_zero                {0}
 #define bridgectl_Request_init_zero              {ENUM_bridgectl_Version_MIN, 0, "", 0, {bridgectl_Query_init_zero}}
@@ -176,6 +183,7 @@ extern "C" {
 #define bridgectl_Bridge_pid_tag                 6
 #define bridgectl_Bridge_starts_tag              7
 #define bridgectl_Bridge_last_exit_tag           8
+#define bridgectl_Bridge_pace_ms_tag             9
 #define bridgectl_State_version_tag              1
 #define bridgectl_State_name_tag                 2
 #define bridgectl_State_seq_tag                  3
@@ -185,6 +193,7 @@ extern "C" {
 #define bridgectl_BridgeUp_adapter_tag           1
 #define bridgectl_BridgeUp_topic_tag             2
 #define bridgectl_BridgeUp_baud_tag              3
+#define bridgectl_BridgeUp_pace_ms_tag           4
 #define bridgectl_BridgeDown_topic_tag           1
 #define bridgectl_Request_version_tag            1
 #define bridgectl_Request_id_tag                 2
@@ -220,7 +229,8 @@ X(a, STATIC,   SINGULAR, UINT32,   baud,              4) \
 X(a, STATIC,   SINGULAR, UENUM,    status,            5) \
 X(a, STATIC,   SINGULAR, INT32,    pid,               6) \
 X(a, STATIC,   SINGULAR, UINT32,   starts,            7) \
-X(a, STATIC,   SINGULAR, INT32,    last_exit,         8)
+X(a, STATIC,   SINGULAR, INT32,    last_exit,         8) \
+X(a, STATIC,   SINGULAR, UINT32,   pace_ms,           9)
 #define bridgectl_Bridge_CALLBACK NULL
 #define bridgectl_Bridge_DEFAULT NULL
 #define bridgectl_Bridge_FLAGS (0)
@@ -241,7 +251,8 @@ X(a, STATIC,   REPEATED, MESSAGE,  bridges,           6)
 #define bridgectl_BridgeUp_FIELDLIST(X, a) \
 X(a, STATIC,   SINGULAR, STRING,   adapter,           1) \
 X(a, STATIC,   SINGULAR, STRING,   topic,             2) \
-X(a, STATIC,   SINGULAR, UINT32,   baud,              3)
+X(a, STATIC,   SINGULAR, UINT32,   baud,              3) \
+X(a, STATIC,   SINGULAR, UINT32,   pace_ms,           4)
 #define bridgectl_BridgeUp_CALLBACK NULL
 #define bridgectl_BridgeUp_DEFAULT NULL
 #define bridgectl_BridgeUp_FLAGS (0)
@@ -306,12 +317,12 @@ extern const pb_msgdesc_t bridgectl_Reply_msg;
 #define BRIDGECTL_BRIDGE_PB_H_MAX_SIZE           bridgectl_Reply_size
 #define bridgectl_Adapter_size                   186
 #define bridgectl_BridgeDown_size                65
-#define bridgectl_BridgeUp_size                  120
-#define bridgectl_Bridge_size                    167
+#define bridgectl_BridgeUp_size                  126
+#define bridgectl_Bridge_size                    173
 #define bridgectl_Query_size                     0
-#define bridgectl_Reply_size                     3785
-#define bridgectl_Request_size                   260
-#define bridgectl_State_size                     3675
+#define bridgectl_Reply_size                     3833
+#define bridgectl_Request_size                   266
+#define bridgectl_State_size                     3723
 
 #ifdef __cplusplus
 } /* extern "C" */

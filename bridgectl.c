@@ -4,11 +4,13 @@
  *
  *	bridgectl [-t base] [-w seconds] <broker_ip> list
  *	bridgectl ... <broker_ip> query <provider>
- *	bridgectl ... <broker_ip> up <provider> <adapter> <topic> [baud]
+ *	bridgectl ... <broker_ip> up <provider> <adapter> <topic> [baud [pace]]
  *	bridgectl ... <broker_ip> down <provider> <topic>
  *
  * list prints every provider's retained state; the rest send a request and
  * print the reply. <adapter> is usb:<path>, serial:<serial> or tty:<name>.
+ * pace is milliseconds after each character to the port (serial2mqtt -d),
+ * for a board with no flow control; 0 or left out is none.
  * Exits 0 when the provider said OK.
  */
 #define SMOLMQTT_RXBUF_SZ	4096
@@ -26,7 +28,7 @@
 #include "bridge.pb.h"
 
 #define USAGE	"usage: %s [-t base] [-w seconds] <broker_ip> list | " \
-		"query <provider> | up <provider> <adapter> <topic> [baud] | " \
+		"query <provider> | up <provider> <adapter> <topic> [baud [pace]] | " \
 		"down <provider> <topic>\n"
 
 struct ctx {
@@ -103,6 +105,8 @@ static void print_state(const bridgectl_State *st)
 		       (unsigned int) b->baud, status_name(b->status));
 		if (b->pid)
 			printf(", pid %d", (int) b->pid);
+		if (b->pace_ms)
+			printf(", %u ms a character", (unsigned int) b->pace_ms);
 		printf(", started %u times", (unsigned int) b->starts);
 		if (b->last_exit)
 			printf(", last exit 0x%x", (unsigned int) b->last_exit);
@@ -226,20 +230,27 @@ int main(int argc, char **argv)
 		/* nothing to send */
 	} else if (!strcmp(op, "query") && nargs == 3) {
 		req.which_op = bridgectl_Request_query_tag;
-	} else if (!strcmp(op, "up") && (nargs == 5 || nargs == 6)) {
-		int baud = 0;
+	} else if (!strcmp(op, "up") && nargs >= 5 && nargs <= 7) {
+		int baud = 0, pace = 0;
 
 		req.which_op = bridgectl_Request_up_tag;
 		snprintf(req.op.up.adapter, sizeof(req.op.up.adapter), "%s",
 			 argv[optind + 3]);
 		snprintf(req.op.up.topic, sizeof(req.op.up.topic), "%s",
 			 argv[optind + 4]);
-		if (nargs == 6 &&
+		if (nargs >= 6 &&
 		    !parse_int_range(argv[optind + 5], 10, 1, 4000000, &baud)) {
 			error("not a baud rate: %s\n", argv[optind + 5]);
 			return 1;
 		}
 		req.op.up.baud = (uint32_t) baud;
+		if (nargs == 7 &&
+		    !parse_int_range(argv[optind + 6], 10, 0, 10000, &pace)) {
+			error("not a pacing in ms (0 to 10000): %s\n",
+			      argv[optind + 6]);
+			return 1;
+		}
+		req.op.up.pace_ms = (uint32_t) pace;
 	} else if (!strcmp(op, "down") && nargs == 4) {
 		req.which_op = bridgectl_Request_down_tag;
 		snprintf(req.op.down.topic, sizeof(req.op.down.topic), "%s",

@@ -20,7 +20,10 @@ enum Version {
 	VERSION_UNSPECIFIED = 0;
 	// Bump on any change an older peer would misread. A new field with a
 	// new tag, or a new enum value an old peer can ignore, is not one.
-	VERSION_CURRENT = 1;
+	VERSION_1 = 1;
+	// BridgeUp.pace_ms: a version 1 provider would ignore it and start the
+	// bridge unpaced. A provider takes requests of any version up to its own.
+	VERSION_CURRENT = 2;
 }
 
 // One USB-serial port the provider can see.
@@ -52,6 +55,7 @@ message Bridge {
 	int32 pid = 6;			// serial2mqtt's, while running
 	uint32 starts = 7;
 	int32 last_exit = 8;		// wait status of the last exit
+	uint32 pace_ms = 9;
 }
 
 message State {
@@ -71,6 +75,9 @@ message BridgeUp {
 	string adapter = 1;
 	string topic = 2;
 	uint32 baud = 3;		// 115200 when 0
+	// serial2mqtt -d: after each character to the port, wait this many ms.
+	// For a board with no flow control. 0 is none, at most 10000.
+	uint32 pace_ms = 4;
 }
 
 message BridgeDown {

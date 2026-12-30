@@ -58,6 +58,8 @@ static char dev_dir[160] = "/dev";
 #define RESTART_S		5
 /* The retained state is published at least this often, so uptime is live */
 #define REFRESH_S		60
+/* serial2mqtt -d's ceiling */
+#define PACE_MAX_MS		10000
 
 #define RECONNECT_MIN_S		1
 #define RECONNECT_MAX_S		30
@@ -278,19 +280,24 @@ static const bridgectl_Adapter *resolve(struct bridged *d, const char *sel)
 
 static int spawn(struct bridged *d, struct bridge *br)
 {
-	char dev[192], baud[16];
+	char dev[192], baud[16], pace[16];
 	char *argv[12];
 	pid_t pid;
 	int i = 0;
 
 	snprintf(dev, sizeof(dev), "%s/%s", dev_dir, br->b.tty);
 	snprintf(baud, sizeof(baud), "%u", (unsigned int) br->b.baud);
+	snprintf(pace, sizeof(pace), "%u", (unsigned int) br->b.pace_ms);
 
 	argv[i++] = (char *) d->serial2mqtt;
 	argv[i++] = "-b";
 	argv[i++] = baud;
 	argv[i++] = "-m";
 	argv[i++] = "ascii";
+	if (br->b.pace_ms) {
+		argv[i++] = "-d";
+		argv[i++] = pace;
+	}
 	argv[i++] = dev;
 	argv[i++] = (char *) d->broker;
 	argv[i++] = br->b.topic;
@@ -312,8 +319,8 @@ static int spawn(struct bridged *d, struct bridge *br)
 		_exit(127);
 	}
 
-	printf("%s: started serial2mqtt %d on %s at %s\n", br->b.topic,
-	       (int) pid, dev, baud);
+	printf("%s: started serial2mqtt %d on %s at %s, pacing %s ms\n",
+	       br->b.topic, (int) pid, dev, baud, pace);
 	fflush(stdout);
 	br->b.pid = pid;
 	br->b.starts++;
@@ -394,8 +401,10 @@ static bridgectl_Result bridge_up(struct bridged *d,
 	unsigned int i;
 
 	if (!up->topic[0] || has_any(up->topic, "#+") ||
-	    !selector_valid(up->adapter) || up->baud > 4000000) {
-		snprintf(msg, len, "need a topic and usb:, serial: or tty:");
+	    !selector_valid(up->adapter) || up->baud > 4000000 ||
+	    up->pace_ms > PACE_MAX_MS) {
+		snprintf(msg, len, "need a topic, usb:, serial: or tty:, and a "
+			 "pacing of at most %d ms", PACE_MAX_MS);
 		return bridgectl_Result_RESULT_BAD_REQUEST;
 	}
 	if (find_bridge(d, up->topic)) {
@@ -429,6 +438,7 @@ static bridgectl_Result bridge_up(struct bridged *d,
 	copy_str(br->b.topic, sizeof(br->b.topic), up->topic);
 	copy_str(br->b.adapter, sizeof(br->b.adapter), up->adapter);
 	br->b.baud = up->baud ? up->baud : 115200;
+	br->b.pace_ms = up->pace_ms;
 	reconcile(d);
 
 	snprintf(msg, len, a ? "bridging %s" : "waiting for %s", up->adapter);
@@ -550,10 +560,12 @@ static void on_request(struct smolmqtt *m, const struct smolmqtt_message *msg,
 	}
 	rep.id = req.id;
 
-	if (req.version != bridgectl_Version_VERSION_CURRENT) {
+	/* An older client's request just has no fields from after its time */
+	if (req.version < bridgectl_Version_VERSION_1 ||
+	    req.version > bridgectl_Version_VERSION_CURRENT) {
 		rep.result = bridgectl_Result_RESULT_VERSION;
 		snprintf(rep.message, sizeof(rep.message),
-			 "version %d, this is %d", (int) req.version,
+			 "version %d, this takes 1 to %d", (int) req.version,
 			 (int) bridgectl_Version_VERSION_CURRENT);
 	} else {
 		switch (req.which_op) {
