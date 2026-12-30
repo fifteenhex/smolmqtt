@@ -1,4 +1,5 @@
-PROGS := smolmqtt_test smolmqtt_pub smolmqtt_sub serial2mqtt mqtt2pty file2mqtt mqttfile gpio2mqtt beacon
+PROGS := smolmqtt_test smolmqtt_pub smolmqtt_sub serial2mqtt mqtt2pty file2mqtt mqttfile gpio2mqtt beacon \
+	bridged bridgectl
 
 # The helpers come from smolutils (config.h and inc/*.h). Pass SMOLUTILSDIR
 # with a checkout; a sibling directory is the default.
@@ -49,6 +50,32 @@ $(addsuffix .libc.elf.dbg,$(KEEPALIVE_PROGS)): \
 	LIBC_COPTS += -DSMOLMQTT_KEEPALIVE=$(KEEPALIVE)
 endif
 
+# bridged and bridgectl speak bridge.proto through nanopb, from a checkout
+# like smolutils (NANOPBDIR). bridge.pb.[ch] are committed, so building needs
+# no Python; `make proto` remakes them with nanopb's own generator, which
+# wants protoc and python3-protobuf.
+NANOPBDIR ?= ../nanopb
+PB_PROGS := bridged bridgectl
+PB_SRCS := bridge.pb.c $(addprefix $(NANOPBDIR)/src/,pb_common.c pb_encode.c pb_decode.c)
+PB_COPTS := -isystem $(NANOPBDIR)/include
+ifeq ($(wildcard $(NANOPBDIR)/include/nanopb/pb.h),)
+$(warning Pass NANOPBDIR=<path to a nanopb checkout>; $(NANOPBDIR)/include/nanopb/pb.h is not there)
+endif
+
+$(addsuffix .libc.elf.dbg,$(PB_PROGS)): %.libc.elf.dbg: %.c bridge.pb.h \
+		$(PB_SRCS) $$(HEADERS)
+	$(MSG) HOSTCC $*
+	$(Q)$(HOSTCC) $(LIBC_COPTS) $(LIBC_WOPTS) $(PB_COPTS) -o $@ $< \
+		$(PB_SRCS) $(LIBC_LIBS)
+
+.PHONY: proto
+proto: bridge.proto bridge.options
+	$(Q)command -v protoc >/dev/null && python3 -c 'import google.protobuf' \
+		2>/dev/null || { echo 'make proto needs protoc and python3-protobuf' \
+		'(Debian: protobuf-compiler python3-protobuf)' >&2; exit 1; }
+	$(MSG) NANOPB bridge.proto
+	$(Q)python3 $(NANOPBDIR)/generator/nanopb_generator.py bridge.proto
+
 LIBC_ELFS := $(addsuffix .libc.elf,$(PROGS))
 
 all: $(LIBC_ELFS)
@@ -86,6 +113,13 @@ ifdef KEEPALIVE
 $(addsuffix .$(SMOL_SUFFIX).elf.dbg,$(KEEPALIVE_PROGS)): \
 	COPTS += -DSMOLMQTT_KEEPALIVE=$(KEEPALIVE)
 endif
+
+# nanopb includes the standard headers by name, so they have to be nolibc's
+$(addsuffix .$(SMOL_SUFFIX).elf.dbg,$(PB_PROGS)): %.$(SMOL_SUFFIX).elf.dbg: \
+		%.c bridge.pb.h $(PB_SRCS) $$(HEADERS) $(SMOL_BUILDMODE)
+	$(MSG) CC $*
+	$(Q)$(CC) $(COPTS) -isystem $(NOLIBCDIR) $(PB_COPTS) \
+		$(STATICPIE) -o $@ $< $(PB_SRCS) $(SMOL_LIBS)
 
 TARBALL := smolmqtt.$(SMOL_SUFFIX).tar
 

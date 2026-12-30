@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// The serial bridge control plane: a provider (bridged) owns some
+// USB-serial adapters and runs serial2mqtt bridges on them when asked.
+//
+//   <base>/<provider>/state  provider -> all, retained: State
+//   <base>/<provider>/req    client -> provider: Request
+//   <reply_to>               provider -> client: Reply
+//
+// base is "clank/bridges" unless bridged is told otherwise.
+//
+// Every string and array has a fixed size (bridge.options), so neither end
+// allocates.
+
+syntax = "proto3";
+
+package bridgectl;
+
+enum Version {
+	VERSION_UNSPECIFIED = 0;
+	// Bump on any change an older peer would misread. A new field with a
+	// new tag, or a new enum value an old peer can ignore, is not one.
+	VERSION_CURRENT = 1;
+}
+
+// One USB-serial port the provider can see.
+message Adapter {
+	string tty = 1;			// "ttyUSB3"
+	string usb_path = 2;		// the USB device's sysfs name, "2-1"
+	uint32 vid = 3;
+	uint32 pid = 4;
+	string serial = 5;		// the USB serial number, if it has one
+	string manufacturer = 6;
+	string product = 7;
+	string driver = 8;		// "ch341-uart", "ftdi_sio", "cdc_acm"
+}
+
+enum BridgeStatus {
+	BRIDGE_STATUS_UNSPECIFIED = 0;
+	BRIDGE_RUNNING = 1;
+	BRIDGE_NO_ADAPTER = 2;		// wanted, adapter not plugged in
+	BRIDGE_RESTARTING = 3;		// serial2mqtt exited, will be started again
+}
+
+// A bridge the provider has been asked for.
+message Bridge {
+	string topic = 1;		// serial2mqtt's topic: <topic>/rx, /tx
+	string adapter = 2;		// the selector it was asked for
+	string tty = 3;			// what that resolved to, if anything
+	uint32 baud = 4;
+	BridgeStatus status = 5;
+	int32 pid = 6;			// serial2mqtt's, while running
+	uint32 starts = 7;
+	int32 last_exit = 8;		// wait status of the last exit
+}
+
+message State {
+	Version version = 1;
+	string name = 2;
+	uint32 seq = 3;			// counts every publish of this
+	// Seconds since bridged started, as of this publish. The retained state
+	// is published on every change and at least once a minute.
+	uint32 uptime = 4;
+	repeated Adapter adapters = 5;
+	repeated Bridge bridges = 6;
+}
+
+// Adapter selectors: "usb:<usb_path>", "serial:<serial>" or "tty:<tty>".
+// usb: and serial: survive the ttyUSB numbers moving between boots.
+message BridgeUp {
+	string adapter = 1;
+	string topic = 2;
+	uint32 baud = 3;		// 115200 when 0
+}
+
+message BridgeDown {
+	string topic = 1;
+}
+
+message Query {
+}
+
+message Request {
+	Version version = 1;
+	uint32 id = 2;			// echoed in the Reply
+	string reply_to = 3;		// topic for the Reply
+	oneof op {
+		Query query = 4;
+		BridgeUp up = 5;
+		BridgeDown down = 6;
+	}
+}
+
+enum Result {
+	RESULT_UNSPECIFIED = 0;
+	RESULT_OK = 1;
+	RESULT_BAD_REQUEST = 2;		// unparsable, unknown op, bad selector
+	RESULT_BUSY = 3;		// topic or adapter already bridged
+	RESULT_NOT_FOUND = 4;		// no such bridge
+	RESULT_FULL = 5;		// no room for another bridge
+	RESULT_VERSION = 6;		// version mismatch
+}
+
+message Reply {
+	Version version = 1;
+	uint32 id = 2;
+	Result result = 3;
+	string message = 4;
+	State state = 5;		// after the request was applied
+}
