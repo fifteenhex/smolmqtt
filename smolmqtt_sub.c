@@ -3,7 +3,13 @@
  * Subscribe to a topic and print each message as it arrives.
  *
  *	./smolmqtt_sub <broker_ip> <topic>
+ *
+ * A line a message, "<topic>: <payload>", the payload written whole as it
+ * came -- any length up to what smolmqtt receives, NULs and all -- and
+ * flushed, so a capture redirected to a file is complete up to the moment
+ * it is stopped.
  */
+#define SMOLMQTT_RXBUF_SZ	4096
 #include "smolmqtt.h"
 
 #ifndef NOLIBC
@@ -20,24 +26,14 @@
 static void on_msg(struct smolmqtt *m, const struct smolmqtt_message *msg,
 		   void *priv)
 {
-	char topic[256], payload[256];
-	unsigned int tl = msg->topic_len;
-	unsigned int pl = msg->payload_len;
-
 	(void) m;
 	(void) priv;
 
-	if (tl > sizeof(topic) - 1)
-		tl = sizeof(topic) - 1;
-	if (pl > sizeof(payload) - 1)
-		pl = sizeof(payload) - 1;
-
-	memcpy(topic, msg->topic, tl);
-	topic[tl] = 0;
-	memcpy(payload, msg->payload, pl);
-	payload[pl] = 0;
-
-	printf("%s: %s\n", topic, payload);
+	fwrite(msg->topic, 1, msg->topic_len, stdout);
+	fputs(": ", stdout);
+	fwrite(msg->payload, 1, msg->payload_len, stdout);
+	putchar('\n');
+	fflush(stdout);
 }
 
 int main(int argc, char **argv, char **envp)
@@ -68,6 +64,7 @@ int main(int argc, char **argv, char **envp)
 		return 1;
 	}
 	printf("subscribed to %s, waiting for messages...\n", argv[2]);
+	fflush(stdout);
 
 	for (;;) {
 		ret = smolmqtt_poll(&m, on_msg, NULL);

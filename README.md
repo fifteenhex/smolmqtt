@@ -81,7 +81,9 @@ Everything is `static inline`; include it in one translation unit.
 - `smolmqtt_test [broker_ip]` -- subscribes to a unique topic, publishes
   to it and confirms the message comes back, plus a QoS 1 PUBACK check.
 - `smolmqtt_pub <broker_ip> <topic> <message>`
-- `smolmqtt_sub <broker_ip> <topic>`
+- `smolmqtt_sub <broker_ip> <topic>` -- a line a message, `<topic>:
+  <payload>`, the payload written whole (NULs and all) and flushed, so a
+  capture redirected to a file loses nothing when it is killed.
 - `mqtt2pty [-m ascii|data] [-l <link>] <broker_ip> <topic>` -- the other end
   of `serial2mqtt`: a pty on this machine that stands in for the shared port.
   Bytes written to it go to `<topic>/tx`, messages on `<topic>/rx` come out of
