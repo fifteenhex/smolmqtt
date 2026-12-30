@@ -1,4 +1,5 @@
-PROGS := smolmqtt_test smolmqtt_pub smolmqtt_sub serial2mqtt mqtt2pty file2mqtt mqttfile gpio2mqtt beacon
+PROGS := smolmqtt_test smolmqtt_pub smolmqtt_sub serial2mqtt mqtt2pty file2mqtt mqttfile gpio2mqtt beacon \
+	bridged bridgectl
 
 # The helpers come from smolutils (config.h and inc/*.h). Pass SMOLUTILSDIR
 # with a checkout; a sibling directory is the default.
@@ -35,18 +36,45 @@ ifneq ($(filter $(SMOL_ARCH),sh3 sh4),)
 COPTS := $(filter-out -flto,$(COPTS))
 endif
 
-# smolmqtt.h's keepalive is opt-in; KEEPALIVE=<seconds> turns it on for the
-# programs that can use it, which is only file2mqtt. The ping goes out from
-# inside a blocking read, and file2mqtt is the one program here that waits
-# for the broker in smolmqtt_poll(). mqtt2pty and serial2mqtt wait in their
-# own poll() with no timeout, so they would declare a keepalive, never ping,
-# and be dropped by the broker after a window and a half of quiet. beacon
-# spends most of its life not reading at all and sets its own timeouts.
-KEEPALIVE_PROGS := file2mqtt
+# smolmqtt.h's keepalive is opt-in; KEEPALIVE=<seconds> turns it on for, or
+# sets it for, the programs that can use it. file2mqtt waits for the broker
+# in smolmqtt_poll(), where the library pings from inside its blocking read.
+# serial2mqtt pings from its own poll loop and has the keepalive always (30 s
+# unless KEEPALIVE says otherwise). mqtt2pty waits in its own poll() with no
+# timeout, so it would declare a keepalive, never ping, and be dropped by the
+# broker after a window and a half of quiet. beacon spends most of its life
+# not reading at all and sets its own timeouts.
+KEEPALIVE_PROGS := file2mqtt serial2mqtt
 ifdef KEEPALIVE
 $(addsuffix .libc.elf.dbg,$(KEEPALIVE_PROGS)): \
 	LIBC_COPTS += -DSMOLMQTT_KEEPALIVE=$(KEEPALIVE)
 endif
+
+# bridged and bridgectl speak bridge.proto through nanopb, from a checkout
+# like smolutils (NANOPBDIR). bridge.pb.[ch] are committed, so building needs
+# no Python; `make proto` remakes them with nanopb's own generator, which
+# wants protoc and python3-protobuf.
+NANOPBDIR ?= ../nanopb
+PB_PROGS := bridged bridgectl
+PB_SRCS := bridge.pb.c $(addprefix $(NANOPBDIR)/src/,pb_common.c pb_encode.c pb_decode.c)
+PB_COPTS := -isystem $(NANOPBDIR)/include
+ifeq ($(wildcard $(NANOPBDIR)/include/nanopb/pb.h),)
+$(warning Pass NANOPBDIR=<path to a nanopb checkout>; $(NANOPBDIR)/include/nanopb/pb.h is not there)
+endif
+
+$(addsuffix .libc.elf.dbg,$(PB_PROGS)): %.libc.elf.dbg: %.c bridge.pb.h \
+		$(PB_SRCS) $$(HEADERS)
+	$(MSG) HOSTCC $*
+	$(Q)$(HOSTCC) $(LIBC_COPTS) $(LIBC_WOPTS) $(PB_COPTS) -o $@ $< \
+		$(PB_SRCS) $(LIBC_LIBS)
+
+.PHONY: proto
+proto: bridge.proto bridge.options
+	$(Q)command -v protoc >/dev/null && python3 -c 'import google.protobuf' \
+		2>/dev/null || { echo 'make proto needs protoc and python3-protobuf' \
+		'(Debian: protobuf-compiler python3-protobuf)' >&2; exit 1; }
+	$(MSG) NANOPB bridge.proto
+	$(Q)python3 $(NANOPBDIR)/generator/nanopb_generator.py bridge.proto
 
 LIBC_ELFS := $(addsuffix .libc.elf,$(PROGS))
 
@@ -103,6 +131,13 @@ ifdef KEEPALIVE
 $(addsuffix .$(SMOL_SUFFIX).elf.dbg,$(KEEPALIVE_PROGS)): \
 	COPTS += -DSMOLMQTT_KEEPALIVE=$(KEEPALIVE)
 endif
+
+# nanopb includes the standard headers by name, so they have to be nolibc's
+$(addsuffix .$(SMOL_SUFFIX).elf.dbg,$(PB_PROGS)): %.$(SMOL_SUFFIX).elf.dbg: \
+		%.c bridge.pb.h $(PB_SRCS) $$(HEADERS) $(SMOL_BUILDMODE)
+	$(MSG) CC $*
+	$(Q)$(CC) $(COPTS) -isystem $(NOLIBCDIR) $(PB_COPTS) \
+		$(STATICPIE) -o $@ $< $(PB_SRCS) $(SMOL_LIBS)
 
 TARBALL := smolmqtt.$(SMOL_SUFFIX).tar
 

@@ -11,7 +11,21 @@
  *
  * -d paces the way to the port: one character, then that many milliseconds.
  * -e echoes the traffic, a line a chunk, in ascii mode.
+ *
+ * The broker connection has a keepalive and is remade when it goes. A bridge
+ * is a long-lived thing on a bench whose broker gets restarted, and a
+ * connection that dies without a FIN (the broker's host rebooted, a NAT
+ * forgot it) used to leave this sitting in poll() for ever, looking healthy
+ * and passing nothing. Now it pings every SMOLMQTT_KEEPALIVE seconds; a ping
+ * that a whole window passes without anything at all coming back from the
+ * broker means the broker is gone, and so does any error on the socket.
+ * Either way the serial port stays open and the broker is connected to again
+ * until it answers -- so a bridge started by hand, with nothing to restart
+ * it, comes back too.
  */
+#ifndef SMOLMQTT_KEEPALIVE
+#define SMOLMQTT_KEEPALIVE	30
+#endif
 #include "smolmqtt.h"
 #include "base64.h"
 
@@ -55,6 +69,10 @@
 		"[-d ms] [-e] <serial> <broker_ip> <topic>\n"
 
 #define BUF_SZ	512
+
+/* Between attempts to reach the broker again: doubling up to the ceiling. */
+#define RECONNECT_MIN_S		1
+#define RECONNECT_MAX_S		30
 
 /* Linux termios has no DTR/DSR flow control, so it is done by hand below.
  * <sys/ioctl.h> defines these, but the nolibc build does not get it.
@@ -269,6 +287,80 @@ static void on_mqtt(struct smolmqtt *m, const struct smolmqtt_message *msg,
 	}
 }
 
+static long now_s(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (long) ts.tv_sec;
+}
+
+/* serial -> MQTT, as the mode says */
+static int publish_rx(struct smolmqtt *m, struct bridge *b, const char *topic,
+		      const uint8_t *buf, uint32_t n)
+{
+	if (b->mode == MODE_DATA) {
+		char enc[BUF_SZ * 4 / 3 + 4];
+		uint32_t el = b64_encode(buf, n, enc);
+
+		return smolmqtt_publish(m, topic, enc, el, 0, false);
+	}
+
+	if (b->echo)
+		echo("rx: ", buf, n);
+	return smolmqtt_publish(m, topic, buf, n, 0, false);
+}
+
+static int broker_connect(struct smolmqtt *m, const char *broker,
+			  const char *clientid, const char *topic_tx)
+{
+	int ret;
+
+	ret = smolmqtt_connect(m, broker, 1883, clientid);
+	if (ret) {
+		error("connect failed: %d\n", ret);
+		return ret;
+	}
+
+	ret = smolmqtt_subscribe(m, topic_tx, 0);
+	if (ret) {
+		error("subscribe failed: %d\n", ret);
+		smolmqtt_disconnect(m);
+		return ret;
+	}
+
+	return 0;
+}
+
+/*
+ * Until it answers, waiting longer each time. Only a broker address that
+ * cannot be parsed gives up: everything else may be a broker that is
+ * restarting.
+ */
+static int broker_reconnect(struct smolmqtt *m, const char *broker,
+			    const char *clientid, const char *topic_tx)
+{
+	unsigned int wait = RECONNECT_MIN_S;
+
+	for (;;) {
+		int ret;
+
+		nanosleep(&(struct timespec){ wait, 0 }, NULL);
+		ret = broker_connect(m, broker, clientid, topic_tx);
+		if (!ret)
+			return 0;
+		if (ret == -SMOLMQTT_ERR_BADADDR)
+			return ret;
+		if (m->fd >= 0) {
+			close(m->fd);
+			m->fd = -1;
+		}
+		if (wait < RECONNECT_MAX_S)
+			wait = wait * 2 > RECONNECT_MAX_S ? RECONNECT_MAX_S :
+			       wait * 2;
+	}
+}
+
 int main(int argc, char **argv, char **envp)
 {
 	struct bridge b = { .mode = MODE_ASCII };
@@ -279,6 +371,7 @@ int main(int argc, char **argv, char **envp)
 	const char *serial_dev, *broker, *base_topic;
 	char topic_rx[128], topic_tx[128], clientid[64];
 	struct pollfd fds[2];
+	long ping_sent, last_ping;
 	int ret, opt;
 
 	(void)envp;
@@ -355,17 +448,12 @@ int main(int argc, char **argv, char **envp)
 			  SERIAL_WAIT_STEP_MS * 1000000L }, NULL);
 	}
 
-	ret = smolmqtt_connect(&m, broker, 1883, clientid);
-	if (ret) {
-		error("connect failed: %d\n", ret);
+	/* At boot the network may not be up yet: wait for it as for a restart */
+	m.fd = -1;
+	ret = broker_connect(&m, broker, clientid, topic_tx);
+	if (ret == -SMOLMQTT_ERR_BADADDR ||
+	    (ret && broker_reconnect(&m, broker, clientid, topic_tx)))
 		return 1;
-	}
-
-	ret = smolmqtt_subscribe(&m, topic_tx, 0);
-	if (ret) {
-		error("subscribe failed: %d\n", ret);
-		return 1;
-	}
 
 	printf("bridging %s <-> %s (rx=%s tx=%s, %s mode, %s flow control",
 	       serial_dev, broker, topic_rx, topic_tx,
@@ -373,73 +461,116 @@ int main(int argc, char **argv, char **envp)
 	       b.flow == FLOW_DTR ? "dtr/dsr" : "no");
 	if (b.pace_ms)
 		printf(", %u ms a character", b.pace_ms);
-	printf(")\n");
+	printf(", keepalive %d s)\n", SMOLMQTT_KEEPALIVE);
+	fflush(stdout);
 
 	fds[0].fd = b.serial_fd;
 	fds[0].events = POLLIN;
-	fds[1].fd = m.fd;
 	fds[1].events = POLLIN;
 
 	for (;;) {
-		fds[0].revents = fds[1].revents = 0;
+		bool lost = false;
 
-		if (poll(fds, 2, -1) < 0) {
-			if (errno == EINTR)
-				continue;
-			break;
-		}
+		fds[1].fd = m.fd;
+		ping_sent = 0;
+		last_ping = now_s();
 
-		/*
-		 * A converter that is unplugged hangs the tty up: poll() says so
-		 * at once and for ever, and read() has nothing. Without this
-		 * the loop spins on it, so leave and let the init start a fresh
-		 * one that waits for the device to come back.
-		 */
-		if (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) {
-			error("%s went away\n", serial_dev);
-			break;
-		}
+		for (;;) {
+			long now = now_s(), due, timeout;
 
-		if (fds[1].revents & (POLLERR | POLLHUP | POLLNVAL)) {
-			error("lost the broker\n");
-			break;
-		}
+			/*
+			 * A ping every window; the broker has to show it is
+			 * there -- any packet at all -- within a window of one.
+			 */
+			if (ping_sent && now - ping_sent >= SMOLMQTT_KEEPALIVE) {
+				error("the broker has not answered for %d s\n",
+				      SMOLMQTT_KEEPALIVE);
+				lost = true;
+				break;
+			}
+			if (!ping_sent && now - last_ping >= SMOLMQTT_KEEPALIVE) {
+				if (__smolmqtt_ping_req(&m)) {
+					error("cannot ping the broker\n");
+					lost = true;
+					break;
+				}
+				ping_sent = last_ping = now;
+			}
+			due = (ping_sent ? ping_sent : last_ping) +
+			      SMOLMQTT_KEEPALIVE;
+			timeout = due > now ? (due - now) * 1000 : 0;
 
-		/* serial -> MQTT */
-		if (fds[0].revents & POLLIN) {
-			uint8_t buf[BUF_SZ];
-			ssize_t n = read(b.serial_fd, buf, sizeof(buf));
+			fds[0].revents = fds[1].revents = 0;
 
-			if (n == 0 || (n < 0 && errno != EINTR &&
-				       errno != EAGAIN)) {
-				error("read from %s failed: %d\n", serial_dev,
-				      n ? errno : 0);
+			if (poll(fds, 2, (int) timeout) < 0) {
+				if (errno == EINTR)
+					continue;
+				error("poll failed: %d\n", errno);
+				goto out;
+			}
+
+			/*
+			 * A converter that is unplugged hangs the tty up: poll()
+			 * says so at once and for ever, and read() has nothing.
+			 * Without this the loop spins on it, so leave and let
+			 * the init start a fresh one that waits for the device
+			 * to come back.
+			 */
+			if (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+				error("%s went away\n", serial_dev);
+				goto out;
+			}
+
+			if (fds[1].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+				error("lost the broker\n");
+				lost = true;
 				break;
 			}
 
-			if (n > 0) {
-				if (b.mode == MODE_DATA) {
-					char enc[BUF_SZ * 4 / 3 + 4];
-					uint32_t el = b64_encode(buf, (uint32_t) n, enc);
+			/* serial -> MQTT */
+			if (fds[0].revents & POLLIN) {
+				uint8_t buf[BUF_SZ];
+				ssize_t n = read(b.serial_fd, buf, sizeof(buf));
 
-					smolmqtt_publish(&m, topic_rx, enc, el, 0, false);
-				} else {
-					if (b.echo)
-						echo("rx: ", buf, (uint32_t) n);
-					smolmqtt_publish(&m, topic_rx, buf, (uint32_t) n, 0, false);
+				if (n == 0 || (n < 0 && errno != EINTR &&
+					       errno != EAGAIN)) {
+					error("read from %s failed: %d\n",
+					      serial_dev, n ? errno : 0);
+					goto out;
+				}
+
+				if (n > 0 && publish_rx(&m, &b, topic_rx, buf,
+							(uint32_t) n)) {
+					error("lost the broker\n");
+					lost = true;
+					break;
 				}
 			}
-		}
 
-		/* MQTT -> serial */
-		if (fds[1].revents & POLLIN) {
-			if (smolmqtt_poll(&m, on_mqtt, &b)) {
-				error("lost the broker\n");
-				break;
+			/* MQTT -> serial; anything from it answers the ping */
+			if (fds[1].revents & POLLIN) {
+				if (smolmqtt_poll(&m, on_mqtt, &b)) {
+					error("lost the broker\n");
+					lost = true;
+					break;
+				}
+				ping_sent = 0;
 			}
 		}
+
+		if (!lost)
+			break;
+
+		/* Keep the port, drop the connection, and get it back. */
+		close(m.fd);
+		m.fd = -1;
+		if (broker_reconnect(&m, broker, clientid, topic_tx))
+			break;
+		printf("connected to %s again\n", broker);
+		fflush(stdout);
 	}
 
+out:
 	smolmqtt_disconnect(&m);
 	close(b.serial_fd);
 	return 1;

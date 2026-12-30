@@ -1,0 +1,19 @@
+# nanopb options for bridge.proto: every string and array is a fixed size,
+# so neither end allocates. max_size counts the terminating NUL.
+bridgectl.Adapter.tty			max_size:16
+bridgectl.Adapter.usb_path		max_size:32
+bridgectl.Adapter.serial		max_size:32
+bridgectl.Adapter.manufacturer		max_size:32
+bridgectl.Adapter.product		max_size:32
+bridgectl.Adapter.driver		max_size:24
+bridgectl.Bridge.topic			max_size:64
+bridgectl.Bridge.adapter		max_size:48
+bridgectl.Bridge.tty			max_size:16
+bridgectl.State.name			max_size:32
+bridgectl.State.adapters		max_count:12
+bridgectl.State.bridges			max_count:8
+bridgectl.BridgeUp.adapter		max_size:48
+bridgectl.BridgeUp.topic		max_size:64
+bridgectl.BridgeDown.topic		max_size:64
+bridgectl.Request.reply_to		max_size:128
+bridgectl.Reply.message			max_size:96

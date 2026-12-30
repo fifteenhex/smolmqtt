@@ -45,8 +45,9 @@
  *	smolmqtt_subscribe(&m, "topic", 0);
  *	smolmqtt_poll(&m, callback, priv);
  *
- * CONNECT, PUBLISH (QoS 0/1), SUBSCRIBE, PINGREQ, DISCONNECT. No auth, no
- * TLS, no QoS 2. The broker is an IPv4 dotted-quad, so no DNS.
+ * CONNECT (with a Last Will if asked: smolmqtt_connect_will()), PUBLISH
+ * (QoS 0/1), SUBSCRIBE, PINGREQ, DISCONNECT. No auth, no TLS, no QoS 2. The
+ * broker is an IPv4 dotted-quad, so no DNS.
  *
  * Everything is static inline; include it in one translation unit. The I/O
  * loops, the byte order and the address parsing are smolutils' (inc/io.h,
@@ -317,21 +318,54 @@ static inline uint8_t *__smolmqtt_put_str(uint8_t *p, const char *s,
 	return p + len;
 }
 
-static inline int smolmqtt_connect(struct smolmqtt *m, const char *broker_ip,
-				   int port, const char *client_id)
+/*
+ * A Last Will: what the broker publishes for this client when the connection
+ * goes without a DISCONNECT -- the process killed, the machine gone, the
+ * keepalive missed. A clean smolmqtt_disconnect() does not send it. An empty
+ * retained will clears a retained message the client published.
+ */
+struct smolmqtt_will {
+	const char *topic;
+	const void *payload;
+	uint16_t payload_len;
+	uint8_t qos;
+	bool retain;
+};
+
+/* The CONNECT packet's variable header and payload have to fit this */
+#define SMOLMQTT_CONNECT_MAX	512
+
+static inline int smolmqtt_connect_will(struct smolmqtt *m,
+					const char *broker_ip, int port,
+					const char *client_id,
+					const struct smolmqtt_will *will)
 {
 	uint8_t hdr = SMOLMQTT_PKT_CONNECT;
 	struct sockaddr_in addr;
 	struct in_addr in;
-	uint8_t pkt[256];
+	uint8_t pkt[SMOLMQTT_CONNECT_MAX];
 	uint8_t *p = pkt;
 	uint8_t rem[4];
 	uint8_t ack[16];
 	uint32_t acklen;
+	uint8_t flags = 0x02;		/* clean session */
+	size_t need;
 	int nrem;
 	int ret;
 
 	m->next_packet_id = 1;
+
+	/* 10 for the variable header, then a 2 byte length per string */
+	need = 10 + 2 + strlen(client_id);
+	if (will) {
+		if (will->qos > 1)
+			return -SMOLMQTT_ERR_PROTO;
+		need += 2 + strlen(will->topic) + 2 + will->payload_len;
+		flags |= 0x04 | (uint8_t) (will->qos << 3) |
+			 (will->retain ? 0x20 : 0);
+	}
+	if (need > sizeof(pkt))
+		return -SMOLMQTT_ERR_TOOBIG;
 
 	if (!inet_aton(broker_ip, &in))
 		return -SMOLMQTT_ERR_BADADDR;
@@ -353,13 +387,18 @@ static inline int smolmqtt_connect(struct smolmqtt *m, const char *broker_ip,
 
 	p = __smolmqtt_put_str(p, "MQTT", 4);
 	*p++ = 0x04;			/* protocol level 4 = 3.1.1 */
-	*p++ = 0x02;			/* clean session */
+	*p++ = flags;
 #ifdef SMOLMQTT_KEEPALIVE
 	p = __smolmqtt_put_u16(p, SMOLMQTT_KEEPALIVE);
 #else
 	p = __smolmqtt_put_u16(p, 0);	/* keepalive disabled */
 #endif
 	p = __smolmqtt_put_str(p, client_id, strlen(client_id));
+	if (will) {
+		p = __smolmqtt_put_str(p, will->topic, strlen(will->topic));
+		p = __smolmqtt_put_str(p, will->payload ? will->payload : "",
+					 will->payload_len);
+	}
 
 	nrem = __smolmqtt_encode_len((uint32_t) (p - pkt), rem);
 
@@ -384,6 +423,12 @@ static inline int smolmqtt_connect(struct smolmqtt *m, const char *broker_ip,
 		client_id);
 
 	return 0;
+}
+
+static inline int smolmqtt_connect(struct smolmqtt *m, const char *broker_ip,
+				   int port, const char *client_id)
+{
+	return smolmqtt_connect_will(m, broker_ip, port, client_id, NULL);
 }
 
 static inline void smolmqtt_disconnect(struct smolmqtt *m)
