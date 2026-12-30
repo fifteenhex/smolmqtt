@@ -181,9 +181,13 @@ the printing and the write loops, so a checkout of
 [smolutils](https://github.com/fifteenhex/smolutils) has to be beside this
 or named with `SMOLUTILSDIR`.
 
-`bridged` and `bridgectl` also need a checkout of
-[nanopb](https://github.com/nanopb/nanopb) 1.0, beside this or named with
-`NANOPBDIR`. `bridge.pb.[ch]` are committed, so no Python is needed to build;
+`bridged` and `bridgectl` also need [nanopb](https://github.com/nanopb/nanopb),
+which is a submodule here because the committed generated code only builds
+against the nanopb that made it: `git submodule update --init nanopb` (or
+`git clone --recurse-submodules`), or `NANOPBDIR` for a checkout somewhere
+else. Its URL is relative (`../nanopb.git`), so it is fetched from beside
+wherever this was cloned from. `bridge.pb.[ch]` are committed, so no Python
+is needed to build;
 `make proto` remakes them from `bridge.proto` with nanopb's own generator,
 which needs `protoc` and `python3-protobuf`.
 
@@ -292,6 +296,7 @@ down:
 ```
 sudo apt install build-essential debhelper
 git clone https://github.com/fifteenhex/smolutils.git ../smolutils
+git submodule update --init nanopb
 dpkg-buildpackage -b -us -uc
 sudo apt install ../smolmqtt_*.deb
 ```

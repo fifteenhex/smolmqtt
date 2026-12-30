@@ -28,6 +28,10 @@ override_dh_auto_build:
 		echo "Clone https://github.com/fifteenhex/smolutils beside this"; \
 		echo "tree, or build with SMOLUTILSDIR=<path> dpkg-buildpackage."; \
 		exit 1; }
+	@test -f nanopb/include/nanopb/pb.h || { \
+		echo "The nanopb submodule is not checked out:"; \
+		echo "git submodule update --init nanopb"; \
+		exit 1; }
 	dh_auto_build
 
 # The unit's Documentation= is file:/usr/share/doc/smolmqtt/README.md, and

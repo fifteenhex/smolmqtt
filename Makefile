@@ -50,16 +50,18 @@ $(addsuffix .libc.elf.dbg,$(KEEPALIVE_PROGS)): \
 	LIBC_COPTS += -DSMOLMQTT_KEEPALIVE=$(KEEPALIVE)
 endif
 
-# bridged and bridgectl speak bridge.proto through nanopb, from a checkout
-# like smolutils (NANOPBDIR). bridge.pb.[ch] are committed, so building needs
-# no Python; `make proto` remakes them with nanopb's own generator, which
-# wants protoc and python3-protobuf.
-NANOPBDIR ?= ../nanopb
+# bridged and bridgectl speak bridge.proto through nanopb, the submodule at
+# nanopb/ (git submodule update --init nanopb), or NANOPBDIR for another
+# checkout. It is a submodule rather than a sibling like smolutils because
+# bridge.pb.[ch] only build against the nanopb that generated them. They are
+# committed, so building needs no Python; `make proto` remakes them with
+# nanopb's own generator, which wants protoc and python3-protobuf.
+NANOPBDIR ?= nanopb
 PB_PROGS := bridged bridgectl
 PB_SRCS := bridge.pb.c $(addprefix $(NANOPBDIR)/src/,pb_common.c pb_encode.c pb_decode.c)
 PB_COPTS := -isystem $(NANOPBDIR)/include
 ifeq ($(wildcard $(NANOPBDIR)/include/nanopb/pb.h),)
-$(warning Pass NANOPBDIR=<path to a nanopb checkout>; $(NANOPBDIR)/include/nanopb/pb.h is not there)
+$(warning $(NANOPBDIR)/include/nanopb/pb.h is not there: git submodule update --init nanopb)
 endif
 
 $(addsuffix .libc.elf.dbg,$(PB_PROGS)): %.libc.elf.dbg: %.c bridge.pb.h \
