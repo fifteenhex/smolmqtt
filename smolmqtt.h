@@ -65,7 +65,9 @@
  *
  * Then the CONNECT declares that keepalive, the socket gets a receive and a
  * send timeout of the same, and a read that waits a whole window with
- * nothing arriving sends a PINGREQ rather than carrying on waiting. If the
+ * nothing arriving sends a PINGREQ rather than carrying on waiting, as does
+ * a read a window after the last thing sent (the broker counts what it
+ * receives, so a client that only listens has to say something). If the
  * next window passes with no answer either, the call fails with
  * -SMOLMQTT_ERR_IO. A dead broker is noticed in two windows instead of
  * never, and an idle one costs two packets a window.
@@ -115,6 +117,7 @@
 struct smolmqtt {
 	int fd;
 	uint16_t next_packet_id;
+	long last_tx;		/* SMOLMQTT_KEEPALIVE: when we last sent */
 };
 
 /*
@@ -134,10 +137,25 @@ typedef void (*smolmqtt_message_cb)(struct smolmqtt *m,
 				    const struct smolmqtt_message *msg,
 				    void *priv);
 
+#ifdef SMOLMQTT_KEEPALIVE
+static inline long __smolmqtt_now(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (long) ts.tv_sec;
+}
+#endif
+
 static inline int __smolmqtt_write_all(struct smolmqtt *m, const void *buf,
 				       int len)
 {
-	return write_full(m->fd, buf, len) ? -SMOLMQTT_ERR_IO : 0;
+	if (write_full(m->fd, buf, len))
+		return -SMOLMQTT_ERR_IO;
+#ifdef SMOLMQTT_KEEPALIVE
+	m->last_tx = __smolmqtt_now();
+#endif
+	return 0;
 }
 
 #ifdef SMOLMQTT_KEEPALIVE
@@ -155,6 +173,12 @@ static inline int __smolmqtt_ping_req(struct smolmqtt *m)
  * not one on its own -- ask the broker whether it is there and give up only
  * if that goes unanswered as well. EINTR is retried, a signal being no
  * evidence about the connection.
+ *
+ * The keepalive is the broker's as well: it drops a client that has SENT
+ * nothing for one and a half windows, however much it is receiving. A
+ * client being pushed a long file receives for minutes and says nothing, so
+ * a window without sending is a ping too; its PINGRESP is skipped like any
+ * other.
  */
 static inline int __smolmqtt_read_all(struct smolmqtt *m, void *buf, int len)
 {
@@ -163,8 +187,13 @@ static inline int __smolmqtt_read_all(struct smolmqtt *m, void *buf, int len)
 	int pinged = 0;
 
 	while (left) {
-		int n = (int) read(m->fd, p, (size_t) left);
+		int n;
 
+		if (__smolmqtt_now() - m->last_tx >= SMOLMQTT_KEEPALIVE &&
+		    __smolmqtt_ping_req(m))
+			return -SMOLMQTT_ERR_IO;
+
+		n = (int) read(m->fd, p, (size_t) left);
 		if (n > 0) {
 			p += n;
 			left -= n;

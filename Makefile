@@ -37,13 +37,13 @@ COPTS := $(filter-out -flto,$(COPTS))
 endif
 
 # smolmqtt.h's keepalive is opt-in; KEEPALIVE=<seconds> turns it on for, or
-# sets it for, the programs that can use it. file2mqtt waits for the broker
-# in smolmqtt_poll(), where the library pings from inside its blocking read.
-# serial2mqtt pings from its own poll loop and has the keepalive always (30 s
-# unless KEEPALIVE says otherwise). mqtt2pty waits in its own poll() with no
-# timeout, so it would declare a keepalive, never ping, and be dropped by the
-# broker after a window and a half of quiet. beacon spends most of its life
-# not reading at all and sets its own timeouts.
+# sets it for, the programs that can use it. file2mqtt and serial2mqtt have
+# it always, 30 s unless KEEPALIVE says otherwise: file2mqtt waits for the
+# broker in smolmqtt_poll(), where the library pings from inside its blocking
+# read, and serial2mqtt pings from its own poll loop. mqtt2pty waits in its
+# own poll() with no timeout, so it would declare a keepalive, never ping,
+# and be dropped by the broker after a window and a half of quiet. beacon
+# spends most of its life not reading at all and sets its own timeouts.
 KEEPALIVE_PROGS := file2mqtt serial2mqtt
 ifdef KEEPALIVE
 $(addsuffix .libc.elf.dbg,$(KEEPALIVE_PROGS)): \
