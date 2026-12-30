@@ -15,7 +15,8 @@
 					"mqtt2pty": { },
 					"file2mqtt": { },
 					"gpio2mqtt": { },
-					"beacon": { }
+					"beacon": { },
+					"bridged": { }
 				}
 			}
 		}

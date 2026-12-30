@@ -125,6 +125,53 @@ Everything is `static inline`; include it in one translation unit.
   host to be gone, and `uptime` going backwards is a reboot. The broker
   going away is retried every interval, so it can be started at boot and
   left alone. No IPv6 yet.
+- `bridged [-n name] [-t base] [-s serial2mqtt] [-r root] <broker_ip>` -- a
+  serial bridge provider, below.
+- `bridgectl [-t base] [-w seconds] <broker_ip> list | query <provider> |
+  up <provider> <adapter> <topic> [baud [pace]] | down <provider> <topic>`
+  -- asks the providers.
+
+## Serial bridge providers
+
+A machine with USB-serial adapters plugged into it runs `bridged`, which
+reports the adapters it has and runs a `serial2mqtt` (ascii mode) on one when
+asked. The messages are `bridge.proto`, encoded with
+[nanopb](https://github.com/nanopb/nanopb):
+
+| topic                     | who                  | what                           |
+| ------------------------- | -------------------- | ------------------------------ |
+| `<base>/<provider>/state` | provider, retained   | `State`: adapters and bridges  |
+| `<base>/<provider>/req`   | client               | `Request`: query, up or down   |
+| the request's `reply_to`  | provider             | `Reply`, with the new `State`  |
+
+`base` is `clank/bridges` and the provider's name is its hostname. An
+adapter is named `usb:<path>` (its USB device in sysfs, `2-1`, or `3-2.4`
+behind a hub), `serial:<serial number>` or `tty:<ttyUSB3>`; the first two do
+not move when the ttyUSB numbers do.
+
+Bridges are brought up on demand and nothing is kept across a restart of
+`bridged`. A bridge whose adapter is not plugged in waits for it, one whose
+`serial2mqtt` exits is started again five seconds later, and the
+`serial2mqtt`s die with `bridged`. A pacing in milliseconds, for a board
+with no flow control, is passed to `serial2mqtt` as `-d`.
+
+The retained state is republished at least once a minute, so its `uptime`
+stays current, and the connection's Last Will is an empty retained state, so
+a provider that dies or drops off the network leaves `list` rather than
+leaving a stale state behind.
+
+```
+bridged 192.168.3.2 &
+bridgectl 192.168.3.2 list
+bridgectl 192.168.3.2 up benchhost serial:A9BKSP82 board1/serial 9600
+bridgectl 192.168.3.2 up benchhost usb:3-2 board2/serial 115200 100
+bridgectl 192.168.3.2 down benchhost board1/serial
+```
+
+`-r <dir>` reads `sys/` and `dev/` under a directory instead of `/`, for
+testing with a made-up sysfs. nolibc's `readdir` seeks to each entry's
+offset, which a 32-bit build cannot do on ext4 (its offsets are 64-bit
+hashes), so keep such a tree on tmpfs; sysfs itself is fine.
 
 ## Building it
 
@@ -134,7 +181,13 @@ the printing and the write loops, so a checkout of
 [smolutils](https://github.com/fifteenhex/smolutils) has to be beside this
 or named with `SMOLUTILSDIR`.
 
-`make` builds all seven against the host's libc, into `<prog>.libc.elf`:
+`bridged` and `bridgectl` also need a checkout of
+[nanopb](https://github.com/nanopb/nanopb) 1.0, beside this or named with
+`NANOPBDIR`. `bridge.pb.[ch]` are committed, so no Python is needed to build;
+`make proto` remakes them from `bridge.proto` with nanopb's own generator,
+which needs `protoc` and `python3-protobuf`.
+
+`make` builds them all against the host's libc, into `<prog>.libc.elf`:
 
 ```
 make SMOLUTILSDIR=/path/to/smolutils
